@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plugin WebView tabs (`contributes.tabs`): open them from the Command Palette. They are embedded on Windows; elsewhere the tab shows the plugin's fallback or a notice.
+
 ## [0.127.0] - 2026-12-31
 
 ### Added

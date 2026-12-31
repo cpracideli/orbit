@@ -1,6 +1,15 @@
 //! Textos restantes da interface (janelas, colar, atualização, pedidos ao agente) em inglês.
 
 pub const ENTRIES: &[(&str, &str)] = &[
+    ("Abrir aba: {title}", "Open tab: {title}"),
+    (
+        "{name}: esta aba de plugin não está mais disponível.",
+        "{name}: this plugin tab is no longer available.",
+    ),
+    (
+        "Esta aba precisa de um WebView, indisponível neste sistema. Os ganchos e comandos do plugin continuam funcionando.",
+        "This tab needs a WebView, which is not available on this system. The plugin's hooks and commands keep working.",
+    ),
     (
         "{name}: o plugin não está mais disponível ou aprovado",
         "{name}: the plugin is no longer available or approved",

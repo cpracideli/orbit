@@ -55,6 +55,8 @@ pub enum TabContent {
     },
     File(FileId),
     Tool(ToolTabKind),
+    /// A plugin's WebView tab, by its view id. Never persisted.
+    Plugin(u64),
 }
 
 /// A single tab in the main area, hosting either one or more terminal panes or a text editor file.
@@ -194,6 +196,11 @@ impl TerminalTab {
         }
     }
 
+    /// Tool and plugin tabs are not saved.
+    pub fn is_persisted(&self) -> bool {
+        !matches!(self.content, TabContent::Tool(_) | TabContent::Plugin(_))
+    }
+
     #[allow(dead_code)]
     pub fn is_terminal(&self) -> bool {
         matches!(self.content, TabContent::Terminal { .. })
@@ -207,14 +214,14 @@ impl TerminalTab {
     pub fn file_id(&self) -> Option<FileId> {
         match self.content {
             TabContent::File(id) => Some(id),
-            TabContent::Terminal { .. } | TabContent::Tool(_) => None,
+            TabContent::Terminal { .. } | TabContent::Tool(_) | TabContent::Plugin(_) => None,
         }
     }
 
     pub fn tool_kind(&self) -> Option<ToolTabKind> {
         match self.content {
             TabContent::Tool(kind) => Some(kind),
-            TabContent::Terminal { .. } | TabContent::File(_) => None,
+            TabContent::Terminal { .. } | TabContent::File(_) | TabContent::Plugin(_) => None,
         }
     }
 
@@ -225,7 +232,7 @@ impl TerminalTab {
                 focused_pane,
                 fallback_title,
             } => Some((panes, *focused_pane, fallback_title.as_str())),
-            TabContent::File(_) | TabContent::Tool(_) => None,
+            TabContent::File(_) | TabContent::Tool(_) | TabContent::Plugin(_) => None,
         }
     }
 
@@ -234,6 +241,7 @@ impl TerminalTab {
             TabContent::Terminal { fallback_title, .. } => fallback_title.as_str(),
             TabContent::File(_) => "Arquivo",
             TabContent::Tool(kind) => kind.title(),
+            TabContent::Plugin(_) => "Plugin",
         }
     }
 
@@ -244,7 +252,7 @@ impl TerminalTab {
                 focused_pane,
                 ..
             } => panes.get(*focused_pane).copied(),
-            TabContent::File(_) | TabContent::Tool(_) => None,
+            TabContent::File(_) | TabContent::Tool(_) | TabContent::Plugin(_) => None,
         }
     }
 
@@ -301,7 +309,7 @@ impl TerminalTab {
     pub fn pane_count(&self) -> usize {
         match &self.content {
             TabContent::Terminal { panes, .. } => panes.len(),
-            TabContent::File(_) | TabContent::Tool(_) => 0,
+            TabContent::File(_) | TabContent::Tool(_) | TabContent::Plugin(_) => 0,
         }
     }
 
@@ -310,14 +318,14 @@ impl TerminalTab {
             TabContent::Terminal { panes, .. } => panes
                 .iter()
                 .find_map(|(&pane, &sid)| (sid == session_id).then_some(pane)),
-            TabContent::File(_) | TabContent::Tool(_) => None,
+            TabContent::File(_) | TabContent::Tool(_) | TabContent::Plugin(_) => None,
         }
     }
 
     pub fn session_ids(&self) -> Vec<SessionId> {
         match &self.content {
             TabContent::Terminal { panes, .. } => panes.iter().map(|(_, &sid)| sid).collect(),
-            TabContent::File(_) | TabContent::Tool(_) => Vec::new(),
+            TabContent::File(_) | TabContent::Tool(_) | TabContent::Plugin(_) => Vec::new(),
         }
     }
 
@@ -586,6 +594,18 @@ impl TabManager {
         id
     }
 
+    pub fn open_plugin_tab(&mut self, view: u64, title: String) -> TabId {
+        let tab = TerminalTab {
+            id: Uuid::new_v4(),
+            content: TabContent::Plugin(view),
+            custom_title: Some(title),
+        };
+        let id = tab.id;
+        self.tabs.push(tab);
+        self.active_index = Some(self.tabs.len() - 1);
+        id
+    }
+
     #[allow(dead_code)]
     pub fn push_restored_file_tab(&mut self, file_id: FileId) -> TabId {
         let tab = TerminalTab::new_file(file_id);
@@ -834,7 +854,7 @@ impl TabManager {
                 let id = self.tabs.get(active_idx)?.id;
                 self.close_tab(id)
             }
-            TabContent::Tool(_) => {
+            TabContent::Tool(_) | TabContent::Plugin(_) => {
                 let id = self.tabs.get(active_idx)?.id;
                 self.close_tab(id)
             }
