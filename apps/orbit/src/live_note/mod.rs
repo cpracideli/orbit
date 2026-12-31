@@ -235,8 +235,11 @@ struct State {
     /// The last move came from the pointer, so it is already in view.
     by_pointer: bool,
     opened: u64,
-    /// The note this layout is of. Another one opens to be read, with no cursor in it.
+    /// The note this layout is of.
     laid_out: u64,
+    /// The note just opened. It is ready to write in, but no markup shows until the person
+    /// types or clicks in it.
+    untouched: bool,
 }
 
 type CodeColors = Rc<Vec<Vec<(Range<usize>, Option<Color>)>>>;
@@ -265,6 +268,7 @@ impl State {
             by_pointer: false,
             opened: 0,
             laid_out: 0,
+            untouched: true,
         }
     }
 
@@ -512,7 +516,7 @@ impl<Message> LiveNote<'_, Message> {
     }
 
     fn selection(&self, state: &State) -> Option<Range<usize>> {
-        state.focused.then(|| self.buffer.selection())
+        (state.focused && !state.untouched).then(|| self.buffer.selection())
     }
 
     fn arrange(&self, state: &mut State, width: f32) {
@@ -811,6 +815,9 @@ impl<Message> Widget<Message, Theme, Renderer> for LiveNote<'_, Message> {
         if std::mem::replace(&mut state.laid_out, self.opened) != self.opened {
             state.focused = false;
             state.press = None;
+            state.untouched = true;
+            // The app starts another note as one that does not have the keyboard.
+            state.reported = None;
         }
         self.arrange(state, width);
         let height = state.rows.last().map_or(0.0, Row::bottom);
@@ -1054,6 +1061,7 @@ impl<Message> Widget<Message, Theme, Renderer> for LiveNote<'_, Message> {
                     self.on_key(state, &key, modifiers, text.as_deref(), clipboard, viewport);
                 match actions {
                     Some(actions) => {
+                        state.untouched = false;
                         state.blink_from = Instant::now();
                         for action in actions {
                             shell.publish((self.on_action)(action));
@@ -1209,6 +1217,7 @@ impl<Message> LiveNote<'_, Message> {
                     }
                 }
                 state.focused = true;
+                state.untouched = false;
                 state.press = Some(Press::Select);
                 publish(match click.kind() {
                     mouse::click::Kind::Single => Action::MoveTo {
@@ -1230,6 +1239,7 @@ impl<Message> LiveNote<'_, Message> {
                 match state.press {
                     Some(Press::Link { at: start, .. }) if at.distance(state.pressed_at) > 4.0 => {
                         state.focused = true;
+                        state.untouched = false;
                         state.press = Some(Press::Select);
                         publish(Action::MoveTo {
                             at: start,
@@ -1340,7 +1350,7 @@ impl<Message> LiveNote<'_, Message> {
         let below = caret.y + caret.height + MARGIN - viewport.y - viewport.height;
         let by = match (opened, at) {
             // What comes before the text shows too.
-            (true, 0) => -1.0e6,
+            (true, at) if at <= markdown::first_place(self.buffer.text()) => -1.0e6,
             (true, _) => above,
             _ if above < 0.0 => above,
             _ => below.max(0.0),
@@ -1566,8 +1576,19 @@ mod tests {
     fn arranged(buffer: &Buffer) -> State {
         let mut state = State::new();
         state.focused = true;
+        state.untouched = false;
         note(buffer).arrange(&mut state, 320.0);
         state
+    }
+
+    #[test]
+    fn a_note_just_opened_shows_no_markup_where_the_cursor_is() {
+        let buffer = Buffer::new("# Plan\n".to_string());
+        let mut state = arranged(&buffer);
+        assert_eq!(state.rows[0].shape.view.text, "# Plan");
+        state.untouched = true;
+        note(&buffer).arrange(&mut state, 320.0);
+        assert_eq!(state.rows[0].shape.view.text, "Plan");
     }
 
     #[test]

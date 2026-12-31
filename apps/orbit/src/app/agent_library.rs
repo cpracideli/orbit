@@ -49,7 +49,7 @@ impl OrbitApp {
             Outcome::Closed => self.sync_terminal_focus(),
             Outcome::Open(path) => {
                 self.library.close();
-                let open = self.open_file_in_active_workspace(path, None, None);
+                let open = self.open_file_as_text(path, None, None);
                 return Task::batch([task, open]);
             }
             Outcome::Delete(root) => {
