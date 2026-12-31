@@ -170,6 +170,12 @@ fn the_way_back_shows_only_while_the_latest_run_is_out_of_sight() {
     assert!(app.view_flow_jump().is_none());
     let _ = app.handle_flow_stream(Msg::LatestHidden(true));
     assert!(app.view_flow_jump().is_some());
+
+    // Going to the end counts before the list reports it.
+    app.flow_stream.scroll = (0.0, 900.0);
+    let _ = app.handle_flow_stream(Msg::FailedOnly(true));
+    assert!(app.view_flow_jump().is_none());
+    assert_eq!(app.flow_stream.scroll.1, 0.0);
 }
 
 #[test]

@@ -125,6 +125,14 @@ pub(super) struct FlowStream {
 }
 
 impl FlowStream {
+    /// Goes to the end. The list only reports a scroll with the next event, so what it would say
+    /// is noted here.
+    fn follow(&mut self) -> Task<Message> {
+        self.scroll.1 = 0.0;
+        self.latest_hidden = false;
+        to_end()
+    }
+
     /// The past run and the step in the inspector.
     pub(super) fn past_step(&self) -> Option<(&str, &OrchestratorState)> {
         let (run, _) = self.step.as_ref()?;
@@ -385,6 +393,7 @@ fn keep(hold: Hold) -> Task<Message> {
         view: None,
         found: None,
     })
+    .chain(look_for_latest())
 }
 
 /// Reads how far the conversation is from its top.
@@ -464,6 +473,10 @@ impl Operation<bool> for LatestInView {
 
 fn below_view(turn_top: f32, view_bottom: f32) -> bool {
     turn_top + PEEK > view_bottom
+}
+
+fn look_for_latest() -> Task<Message> {
+    operate(LatestInView::default()).map(|hidden| Message::Flow(Msg::LatestHidden(hidden)))
 }
 
 fn to_end() -> Task<Message> {
@@ -579,12 +592,12 @@ impl OrbitApp {
             Msg::Search(query) => {
                 stream.query = query;
                 stream.extra_pages = 0;
-                return to_end();
+                return stream.follow();
             }
             Msg::FailedOnly(on) => {
                 stream.failed_only = on;
                 stream.extra_pages = 0;
-                return to_end();
+                return stream.follow();
             }
             Msg::Toggle(run) => {
                 return operate(ReadTop::default())
@@ -607,7 +620,7 @@ impl OrbitApp {
                     let ids = self.flow_matches().take(page).map(|r| r.id.clone());
                     self.flow_stream.open = ids.collect();
                 }
-                return to_end();
+                return self.flow_stream.follow();
             }
             // The list is anchored at its end: what comes in above does not move the view.
             Msg::Earlier => stream.extra_pages += 1,
@@ -617,11 +630,10 @@ impl OrbitApp {
             }
             Msg::Scrolled(top, end) => {
                 stream.scroll = (top, end);
-                return operate(LatestInView::default())
-                    .map(|hidden| Message::Flow(Msg::LatestHidden(hidden)));
+                return look_for_latest();
             }
             Msg::LatestHidden(hidden) => stream.latest_hidden = hidden,
-            Msg::ToEnd => return to_end(),
+            Msg::ToEnd => return self.flow_stream.follow(),
             Msg::Select(run, node) => {
                 if live.as_ref() == Some(&run) {
                     stream.step = None;
@@ -674,7 +686,7 @@ impl OrbitApp {
                     if self.orchestrator.task_input.is_empty() {
                         self.orchestrator.task_input = draft;
                     }
-                    return Task::batch([started, to_end()]);
+                    return Task::batch([started, self.flow_stream.follow()]);
                 }
             }
         }
@@ -695,7 +707,7 @@ impl OrbitApp {
         stream.failed_only = false;
         stream.drawer_open = false;
         if self.live_run() == Some(run) {
-            return to_end();
+            return self.flow_stream.follow();
         }
         let Some(at) = self.flow_matches().position(|rec| rec.id == run) else {
             return Task::none();
@@ -714,7 +726,7 @@ impl OrbitApp {
         stream.step = None;
         stream.profile_open = false;
         self.sync_flow_stream();
-        to_end()
+        self.flow_stream.follow()
     }
 
     /// After the live run moved on: its summary, its patch, and the same place on screen for who
