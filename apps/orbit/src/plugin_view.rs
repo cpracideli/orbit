@@ -2,8 +2,8 @@
 //! one view per tab, their own data directory, no pop-ups, downloads, external navigation,
 //! device permissions or Windows sign-on. Assets and messages only go through the core in `orbit_plugins`.
 //!
-//! Windows embeds them in the Orbit window and Linux opens each one in a window of its own;
-//! elsewhere the tab shows its declared fallback.
+//! Windows and macOS embed them in the Orbit window and Linux opens each one in a window of its
+//! own; elsewhere the tab shows its declared fallback.
 
 use std::sync::Arc;
 
@@ -23,7 +23,10 @@ pub struct TabView {
     pub tab: Tab,
     /// The files to serve; absent without an embedded WebView or if they changed.
     #[cfg_attr(
-        not(all(feature = "browser", any(windows, target_os = "linux"))),
+        not(all(
+            feature = "browser",
+            any(windows, target_os = "linux", target_os = "macos")
+        )),
         allow(dead_code)
     )]
     pub assets: Option<Arc<AssetRoot>>,
@@ -42,7 +45,7 @@ impl Eq for TabView {}
 
 /// What this build and machine can do for a plugin tab.
 pub fn support() -> WebViewSupport {
-    #[cfg(all(windows, feature = "browser"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "browser"))]
     if wry::webview_version().is_ok() {
         return WebViewSupport::Embedded;
     }
@@ -129,24 +132,35 @@ pub fn answer(
 }
 
 /// WebView2 serves a custom scheme as `http://<scheme>.<host>/`; both forms name one origin.
-/// Every request under that prefix is answered by Orbit itself, never by the network.
+/// Only there is every request under that prefix answered by Orbit itself. WKWebView and
+/// WebKitGTK would send it to the network, where `orbit-plugin.<id>` can be a real host.
 fn document_origin(url: &str) -> String {
+    origin_of(url, cfg!(windows))
+}
+
+fn origin_of(url: &str, webview2: bool) -> String {
     match url.strip_prefix("http://orbit-plugin.") {
-        Some(rest) => format!("orbit-plugin://{rest}"),
-        None => url.to_string(),
+        Some(rest) if webview2 => format!("orbit-plugin://{rest}"),
+        _ => url.to_string(),
     }
 }
 
-#[cfg(all(windows, feature = "browser"))]
-pub use windows_host::Host;
+#[cfg(all(any(windows, target_os = "macos"), feature = "browser"))]
+pub use child_host::Host;
 
-#[cfg(not(all(feature = "browser", any(windows, target_os = "linux"))))]
+#[cfg(not(all(
+    feature = "browser",
+    any(windows, target_os = "linux", target_os = "macos")
+)))]
 pub use no_host::Host;
 
 #[cfg(all(target_os = "linux", feature = "browser"))]
 pub use window_host::Host;
 
-#[cfg(not(all(feature = "browser", any(windows, target_os = "linux"))))]
+#[cfg(not(all(
+    feature = "browser",
+    any(windows, target_os = "linux", target_os = "macos")
+)))]
 mod no_host {
     use super::TabView;
     use crate::browser::Viewport;
@@ -179,28 +193,36 @@ mod no_host {
     }
 }
 
-#[cfg(all(windows, feature = "browser"))]
-mod windows_host {
+/// Child WebViews of the Orbit window: WebView2 on Windows, WKWebView on macOS.
+#[cfg(all(any(windows, target_os = "macos"), feature = "browser"))]
+mod child_host {
     use std::collections::{BTreeMap, VecDeque};
     use std::num::NonZeroIsize;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use wry::dpi::{LogicalPosition, LogicalSize};
-    use wry::raw_window_handle::{
-        HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
-    };
+    use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
     use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
     use super::{page, TabView, MAX_QUEUED};
     use crate::browser::Viewport;
 
+    /// The main Orbit window: its `HWND` on Windows, its content `NSView` on macOS.
     struct ParentWindow(NonZeroIsize);
 
     impl HasWindowHandle for ParentWindow {
         fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-            let raw = RawWindowHandle::Win32(Win32WindowHandle::new(self.0));
-            // SAFETY: the main Orbit window lives until the process exits.
+            #[cfg(windows)]
+            let raw =
+                RawWindowHandle::Win32(wry::raw_window_handle::Win32WindowHandle::new(self.0));
+            #[cfg(target_os = "macos")]
+            let raw = RawWindowHandle::AppKit(wry::raw_window_handle::AppKitWindowHandle::new(
+                std::ptr::NonNull::new(self.0.get() as *mut std::ffi::c_void)
+                    .ok_or(HandleError::Unavailable)?,
+            ));
+            // SAFETY: the main Orbit window and its view live until Orbit closes them on exit,
+            // and `PluginTabs::shutdown` forgets the handle before that.
             Ok(unsafe { WindowHandle::borrow_raw(raw) })
         }
     }
@@ -212,7 +234,8 @@ mod windows_host {
         visible: bool,
     }
 
-    /// The child WebViews, used only from the UI thread.
+    /// The child WebViews, used only from the UI thread, which is the main thread (AppKit
+    /// requires it; wry refuses to create a WKWebView anywhere else).
     #[derive(Default)]
     pub struct Host {
         parent: Option<NonZeroIsize>,
@@ -243,8 +266,8 @@ mod windows_host {
             Vec::new()
         }
 
-        pub fn set_parent(&mut self, hwnd: Option<isize>) {
-            self.parent = hwnd.and_then(NonZeroIsize::new);
+        pub fn set_parent(&mut self, handle: Option<isize>) {
+            self.parent = handle.and_then(NonZeroIsize::new);
         }
 
         pub fn set_viewport(&mut self, viewport: Viewport) {
@@ -546,14 +569,23 @@ mod window_host {
 }
 
 /// Messages kept between two ticks; the rest are dropped.
-#[cfg(all(feature = "browser", any(windows, target_os = "linux")))]
+#[cfg(all(
+    feature = "browser",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
 const MAX_QUEUED: usize = 64;
 
-#[cfg(all(feature = "browser", any(windows, target_os = "linux")))]
+#[cfg(all(
+    feature = "browser",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
 use page::page;
 
 /// The WebView setup both hosts share, so their restrictions cannot drift apart.
-#[cfg(all(feature = "browser", any(windows, target_os = "linux")))]
+#[cfg(all(
+    feature = "browser",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
 mod page {
     use std::borrow::Cow;
     use std::sync::Arc;
@@ -594,7 +626,8 @@ mod page {
             .with_navigation_handler(move |url| document_origin(&url).starts_with(&own))
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false)
-            // Camera, microphone, location, clipboard: no capability covers them.
+            // Camera, microphone, location, clipboard: no capability covers them. On macOS wry
+            // only asks about the camera and microphone; WebKit decides the rest.
             .with_permission_handler(|_| PermissionResponse::Deny)
             .with_url(url)
     }
@@ -650,15 +683,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn webview2_origin_maps_to_the_plugin_scheme() {
-        assert_eq!(
-            document_origin("http://orbit-plugin.dev.a/ui/index.html"),
-            "orbit-plugin://dev.a/ui/index.html"
-        );
-        assert_eq!(
-            document_origin("https://example.com/"),
-            "https://example.com/"
-        );
+    fn only_webview2_maps_its_http_form_to_the_plugin_scheme() {
+        let http = "http://orbit-plugin.dev.a/ui/index.html";
+        assert_eq!(origin_of(http, true), "orbit-plugin://dev.a/ui/index.html");
+        assert_eq!(origin_of(http, false), http, "a real host elsewhere");
+        for webview2 in [true, false] {
+            for url in ["https://example.com/", "orbit-plugin://dev.a/ui/index.html"] {
+                assert_eq!(origin_of(url, webview2), url);
+            }
+        }
+        assert_eq!(document_origin(http), origin_of(http, cfg!(windows)));
     }
 
     #[test]

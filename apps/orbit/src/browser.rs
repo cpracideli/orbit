@@ -615,17 +615,22 @@ pub struct Viewport {
     pub height: f32,
 }
 
-/// Asks iced for the main window's native handle (`HWND`) so the WebView can be its child.
-/// Resolves to `None` on other targets and builds without the `browser` feature.
+/// Asks iced for the main window's native handle (`HWND` on Windows, the content `NSView` on
+/// macOS) so a WebView can be its child. The browser only embeds on Windows; plugin tabs use
+/// both. Resolves to `None` on other targets and builds without the `browser` feature.
 pub fn parent_window_task(id: iced::window::Id) -> iced::Task<Option<isize>> {
-    #[cfg(all(feature = "browser", target_os = "windows"))]
+    #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "macos")))]
     {
+        use iced::window::raw_window_handle::RawWindowHandle;
         iced::window::run_with_handle(id, |handle| match handle.as_raw() {
-            iced::window::raw_window_handle::RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            #[cfg(target_os = "windows")]
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            #[cfg(target_os = "macos")]
+            RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
             _ => None,
         })
     }
-    #[cfg(not(all(feature = "browser", target_os = "windows")))]
+    #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "macos"))))]
     {
         let _ = id;
         iced::Task::done(None)

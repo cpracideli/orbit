@@ -7,7 +7,8 @@ repository.workspace = true
 description = "Terminal workspace with command blocks, agent control and remote access"
 
 [features]
-# O navegador integrado vem ligado: WebView2 no Windows, WebKitGTK no Linux.
+# Ligado por padrao: navegador integrado (WebView2 no Windows, WebKitGTK no Linux) e, no
+# macOS, so as abas de plugin (WKWebView).
 default = ["browser"]
 browser = ["dep:tao", "dep:wry"]
 
@@ -60,6 +61,10 @@ wry = { version = "0.58", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
+
+# Plugin tabs only: WKWebView as a child of the window iced already runs, so no `tao`.
+[target.'cfg(target_os = "macos")'.dependencies]
 wry = { version = "0.58", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
