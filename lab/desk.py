@@ -1,8 +1,8 @@
 # TELA 2160 1350 1.5
 from orbitlab import *
-reports(); vault(); config(f'vault_paths = ["{VAULT}"]\n')
+reports(); vault(); config(f'vaults = ["{VAULT}"]\n')
 o = Orbit().start(); o.key('Escape'); o.shot('home0')
-o.call('create_group', path=str(REPO), name='reports-api'); print(json.dumps(o.call('list_groups'))[:900]); print(json.dumps(o.call('list_app_commands'))[:3000])
+print(json.dumps(o.call('list_groups'))[:900]); print(json.dumps(o.call('list_app_commands'))[:3000])
 o.call('focus', group='reports-api'); o.shot('focus')
 tid = o.call('create_terminal', group='reports-api', focus=True).get('terminal'); time.sleep(2)
 for c in ('git log --oneline -3', 'cat sales.json', 'cargo test'): print(str(o.call('run_command', terminal=tid, command=c))[:200]); time.sleep(1)

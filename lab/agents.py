@@ -2,7 +2,7 @@
 from orbitlab import *
 reports(csv=False); other(BILL, 'Billing service', ['Refund rules', 'Invoice job', 'Card webhooks']); other(SITE, 'Landing page', ['Home page', 'Footer']); mock = claude_home(REPO, BILL, SITE); config('')
 o = Orbit().start(); o.key('Escape')
-for p in (REPO, BILL, SITE): o.call('create_group', path=str(p), name=p.name)
+for p in (BILL, SITE): o.call('create_group', path=str(p), name=p.name)
 a = o.agent('reports-api', 'Add a CSV export to the report and cover it with a test', focus=True); time.sleep(6); o.shot('run1')
 o.until(lambda: o.info(a).get('agent_waits_for') == 'next_task', 70); print(o.info(a)); o.shot('run2', 3)
 o.cmd('ToggleAgentFlow', 2); o.shot('live'); o.cmd('ToggleAgentFlow'); o.cmd('ShowAgentRun', 2); o.shot('flow'); o.key('Escape')

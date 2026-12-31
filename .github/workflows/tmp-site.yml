@@ -22,7 +22,7 @@ jobs:
       - env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           A="-o Acquire::http::Timeout=10 -o Acquire::Retries=4"
-          sudo apt-get $A update -q >/dev/null; sudo apt-get $A install -yq --no-install-recommends xvfb xdotool xclip imagemagick ffmpeg x11-utils fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 >/dev/null
+          sudo apt-get $A update -q >/dev/null; sudo apt-get $A install -yq --no-install-recommends xvfb xdotool xclip imagemagick ffmpeg x11-utils fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 mesa-vulkan-drivers libvulkan1 >/dev/null
           npm i -g --silent @anthropic-ai/claude-code; claude --version; cargo --version
           mkdir exe; gh release download v0.132.0 -R cpracideli/orbit -p orbit-linux-x86_64 -O exe/orbit; chmod +x exe/orbit
           cd lab; S=${{ matrix.scene }}; read W H Z < <(python3 -c "import runpy,re;t=open('$S.py').read();print(re.search(r'#\s*TELA (\d+) (\d+) ([\d.]+)',t).expand(r'\1 \2 \3'))")

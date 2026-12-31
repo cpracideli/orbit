@@ -153,7 +153,7 @@ def config(extra='', group='reports-api'):
 class Orbit:
     def __init__(self):
         e = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'ANTHROPIC', 'GITHUB', 'RUNNER', 'ACTIONS')) and k not in ('CI', 'WAYLAND_DISPLAY')}
-        self.env = {**e, 'ICED_BACKEND': 'tiny-skia', 'ORBIT_NO_UPDATE_CHECK': '1', 'WINIT_UNIX_BACKEND': 'x11', 'SHELL': '/bin/bash', 'IS_SANDBOX': '1', 'ANTHROPIC_BASE_URL': 'http://127.0.0.1:8899', 'ANTHROPIC_API_KEY': KEY, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'DISABLE_AUTOUPDATER': '1', 'XCURSOR_SIZE': str(int(24 * Z)), 'ORBIT_CONFIG_DIR': str(CFG)}
+        self.env = {**e, 'ICED_BACKEND': 'wgpu', 'WGPU_BACKEND': 'vulkan', 'ORBIT_NO_UPDATE_CHECK': '1', 'WINIT_UNIX_BACKEND': 'x11', 'SHELL': '/bin/bash', 'IS_SANDBOX': '1', 'ANTHROPIC_BASE_URL': 'http://127.0.0.1:8899', 'ANTHROPIC_API_KEY': KEY, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'DISABLE_AUTOUPDATER': '1', 'XCURSOR_SIZE': str(int(24 * Z)), 'ORBIT_CONFIG_DIR': str(CFG)}
         self.n = 0; self.at = (W / Z / 2, H / Z / 2); self.rec = None
     def start(self):
         (CFG / 'api.json').unlink(missing_ok=True); self.log = open(OUT / 'orbit.log', 'a')
