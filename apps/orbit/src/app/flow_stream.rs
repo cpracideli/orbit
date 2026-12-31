@@ -42,10 +42,11 @@ const SUMMARY_WIDTH: f32 = 640.0;
 const PROMPT_CHARS: usize = 1200;
 /// File chips of a run; the rest is counted.
 const MAX_FILES: usize = 12;
-/// Distance from the end at which the button that goes back there shows up.
-const FAR: f32 = 160.0;
+/// Part of the latest run that has to be in view for it to count as seen.
+const PEEK: f32 = 24.0;
 
 const LIST: &str = "flow-stream";
+const LATEST: &str = "flow-latest-turn";
 const SEARCH: &str = "flow-search";
 
 fn list_id() -> scrollable::Id {
@@ -71,6 +72,8 @@ pub(crate) enum Msg {
     FullPrompt(String),
     /// Scroll from the top and distance to the end.
     Scrolled(f32, f32),
+    /// The latest run went below the view, or came back.
+    LatestHidden(bool),
     ToEnd,
     /// Run and step.
     Select(String, String),
@@ -110,6 +113,7 @@ pub(super) struct FlowStream {
     summaries: HashMap<String, Summary>,
     /// Scroll from the top and distance to the end.
     scroll: (f32, f32),
+    latest_hidden: bool,
     /// What the live run looks like, to notice when its card changes height.
     live_shape: (usize, bool, bool),
     pub(super) profile_open: bool,
@@ -417,6 +421,51 @@ impl Operation<f32> for ReadTop {
     }
 }
 
+/// Finds out whether the latest run is below what the person sees.
+#[derive(Default)]
+struct LatestInView {
+    /// Bottom of the view, in the coordinates of the content.
+    bottom: Option<f32>,
+    turn: Option<f32>,
+}
+
+impl Operation<bool> for LatestInView {
+    fn container(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        operate_on_children: &mut dyn FnMut(&mut dyn Operation<bool>),
+    ) {
+        if id == Some(&container::Id::new(LATEST).into()) {
+            self.turn = Some(bounds.y);
+        } else {
+            operate_on_children(self);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        _state: &mut dyn Scrollable,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content_bounds: Rectangle,
+        translation: Vector,
+    ) {
+        if id == Some(&list_id().into()) {
+            self.bottom = Some(bounds.y + bounds.height + translation.y);
+        }
+    }
+
+    fn finish(&self) -> Outcome<bool> {
+        let hidden = self.turn.zip(self.bottom);
+        Outcome::Some(hidden.is_some_and(|(turn, bottom)| below_view(turn, bottom)))
+    }
+}
+
+fn below_view(turn_top: f32, view_bottom: f32) -> bool {
+    turn_top + PEEK > view_bottom
+}
+
 fn to_end() -> Task<Message> {
     scrollable::scroll_to(list_id(), scrollable::AbsoluteOffset { x: 0.0, y: 0.0 })
 }
@@ -566,7 +615,12 @@ impl OrbitApp {
                 stream.full_prompts.insert(run);
                 return operate(ReadTop::default()).then(|top| keep(Hold::Top(top)));
             }
-            Msg::Scrolled(top, end) => stream.scroll = (top, end),
+            Msg::Scrolled(top, end) => {
+                stream.scroll = (top, end);
+                return operate(LatestInView::default())
+                    .map(|hidden| Message::Flow(Msg::LatestHidden(hidden)));
+            }
+            Msg::LatestHidden(hidden) => stream.latest_hidden = hidden,
             Msg::ToEnd => return to_end(),
             Msg::Select(run, node) => {
                 if live.as_ref() == Some(&run) {
@@ -1002,13 +1056,19 @@ impl OrbitApp {
             last_day = Some(new);
             Some(day_divider(day_label(new, today), tokens))
         };
+        let latest = shown.first().filter(|_| !live).map(|rec| rec.id.clone());
         for rec in shown.into_iter().rev() {
             let at = started(rec);
             if let Some(line) = day_line(at.as_ref().map(|(day, _)| *day)) {
                 col = col.push(line);
             }
             let turn = self.view_past_turn(rec, at.map(|(_, time)| time), fit, now);
-            col = col.push(container(turn).id(turn_id(&rec.id)).width(Length::Fill));
+            let turn = container(turn).id(turn_id(&rec.id)).width(Length::Fill);
+            col = if latest.as_ref() == Some(&rec.id) {
+                col.push(container(turn).id(container::Id::new(LATEST)))
+            } else {
+                col.push(turn)
+            };
         }
         if live {
             // A run without a plan has no record yet; it started a moment ago.
@@ -1017,7 +1077,8 @@ impl OrbitApp {
             if let Some(line) = day_line(Some(at.as_ref().map_or(today, |(day, _)| *day))) {
                 col = col.push(line);
             }
-            col = col.push(self.view_live_turn(rec, at.map(|(_, time)| time), fit, now));
+            let turn = self.view_live_turn(rec, at.map(|(_, time)| time), fit, now);
+            col = col.push(container(turn).id(container::Id::new(LATEST)));
         }
         for (index, queued) in self.orchestrator.queued.iter().enumerate() {
             col = col.push(self.view_queued_turn(index, &queued.text));
@@ -1043,8 +1104,7 @@ impl OrbitApp {
     /// The way back to the live run, when it is out of sight.
     pub(super) fn view_flow_jump(&self) -> Option<Element<'_, Message>> {
         let tokens = self.active_tokens;
-        // Counted from the end, because the list is anchored there.
-        (self.flow_stream.scroll.1 > FAR).then(|| {
+        self.flow_stream.latest_hidden.then(|| {
             let name = if self.orchestrator.is_active() {
                 from_english("Jump to active run")
             } else {

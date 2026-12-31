@@ -160,6 +160,19 @@ fn the_offset_counts_from_the_end() {
 }
 
 #[test]
+fn the_way_back_shows_only_while_the_latest_run_is_out_of_sight() {
+    assert!(below_view(900.0, 600.0));
+    assert!(below_view(590.0, 600.0));
+    // A tall card that starts in view is seen, however far its end is.
+    assert!(!below_view(300.0, 600.0));
+
+    let mut app = with_runs(3);
+    assert!(app.view_flow_jump().is_none());
+    let _ = app.handle_flow_stream(Msg::LatestHidden(true));
+    assert!(app.view_flow_jump().is_some());
+}
+
+#[test]
 fn graphs_are_built_only_for_open_runs() {
     let mut app = with_runs(30);
     assert!(app.flow_stream.past.is_empty());
