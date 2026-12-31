@@ -4,7 +4,7 @@ reports(); config('')
 o = Orbit().start(); o.key('Escape')
 t = o.call('create_terminal', group='reports-api', focus=True).get('terminal'); time.sleep(2); o.cmd('ToggleExplorer')
 o.call('run_command', terminal=t, command='cargo test'); time.sleep(1)
-o.call('open_file', group='reports-api', path='src/csv.rs', line=6); time.sleep(2); o.click(1233, 104); o.shot('x0'); o.key('Home'); sh(f'xdotool key --window {o.win} --repeat 32 --delay 25 Right'); time.sleep(.5); o.shot('x1')
+o.call('open_file', group='reports-api', path='src/csv.rs', line=6); time.sleep(2); o.click(1233, 104); o.shot('x0'); o.key('Home'); sh(f'xdotool key --window {o.win} --delay 40 ' + 'Right ' * 32); time.sleep(.5); o.shot('x1')
 o.click(251, 23); o.put(700, 420); o.shot('x2', 3)
 o.record('hero'); time.sleep(1.6); o.tap(368, 23, .8); time.sleep(.9); o.type(':?', 180); time.sleep(.6); o.key('ctrl+s'); time.sleep(.8); o.tap(251, 23, .8); time.sleep(.8); o.tap(606, 191, .8); o.glide(760, 560, .6); time.sleep(3.4); o.cut(); o.shot('x3')
 # palette and themes over the terminal

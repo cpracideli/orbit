@@ -92,14 +92,14 @@ T_REPORT = '''
 '''
 def reports(p=REPO, csv=True, dirty=True):
     shutil.rmtree(p, ignore_errors=True); p.mkdir(parents=True); g = lambda c: sh('git ' + c, cwd=p, check=True); g('init -q')
-    W_(p, 'Cargo.toml', '[package]\nname = "reports-api"\nversion = "0.3.0"\nedition = "2021"\n'); W_(p, '.gitignore', 'target/\n.env\n'); W_(p, 'src/lib.rs', 'pub mod report;\n'); W_(p, 'src/report.rs', REPORT)
+    W_(p, 'Cargo.toml', '[package]\nname = "reports-api"\nversion = "0.3.0"\nedition = "2021"\n\n[lib]\ntest = false\ndoctest = false\n\n[[bin]]\nname = "reports-api"\npath = "src/main.rs"\ntest = false\n'); W_(p, '.gitignore', 'target/\n.env\n'); W_(p, 'src/lib.rs', 'pub mod report;\n'); W_(p, 'src/report.rs', REPORT)
     W_(p, 'src/main.rs', 'use reports_api::report::Report;\n\nfn main() {\n    println!("total: {}", Report::default().total());\n}\n'); history(p); commit(p, 'd', 214, 'Model the report rows')
     W_(p, 'tests/report.rs', T_REPORT); commit(p, 'd', 209, 'Test the report total')
     W_(p, 'README.md', '# reports-api\n\nAdds up sales by region.\n\n## Run\n\n```bash\ncargo test\n```\n'); commit(p, 'm', 190, 'Explain how to run it'); g('tag v0.3.0')
     g('checkout -q -b feature/regions'); W_(p, 'src/report.rs', textwrap.dedent(REPORT) + textwrap.dedent(SORT)); commit(p, 'i', 168, 'Sort the rows by region')
     W_(p, 'tests/report.rs', textwrap.dedent(T_REPORT) + '\n#[test]\nfn sorts_by_region() {\n    let mut r = sample();\n    r.sort_by_region();\n    assert_eq!(r.rows[0].region, "North");\n}\n'); commit(p, 'i', 163, 'Test sorting by region')
     g('checkout -q main'); W_(p, 'docs/versions.md', '# Versions\n\nWe use semantic versioning.\n'); commit(p, 'm', 150, 'Document the versions'); commit(p, 'd', 142, '', 'merge -q --no-ff feature/regions -m "Merge feature/regions"')
-    W_(p, 'Cargo.toml', '[package]\nname = "reports-api"\nversion = "0.4.0"\nedition = "2021"\n'); commit(p, 'd', 120, 'Version 0.4.0'); g('tag v0.4.0')
+    W_(p, 'Cargo.toml', '[package]\nname = "reports-api"\nversion = "0.4.0"\nedition = "2021"\n\n[lib]\ntest = false\ndoctest = false\n\n[[bin]]\nname = "reports-api"\npath = "src/main.rs"\ntest = false\n'); commit(p, 'd', 120, 'Version 0.4.0'); g('tag v0.4.0')
     g('checkout -q -b fix/rounding'); W_(p, 'docs/money.md', '# Money\n\nTotals stay in cents. Round only on screen.\n'); commit(p, 'k', 96, 'Keep totals in cents, no rounding'); g('checkout -q main')
     W_(p, 'sales.json', '[{"region":"South","orders":42,"cents":125000},{"region":"North","orders":17,"cents":75000},{"region":"Southeast","orders":88,"cents":310500}]\n'); commit(p, 'k', 74, 'Add sample sales'); commit(p, 'd', 70, '', 'merge -q --no-ff fix/rounding -m "Merge fix/rounding"')
     g('checkout -q -b feature/pdf-export'); W_(p, 'docs/pdf.md', '# PDF export\n\nOne page per region.\n'); commit(p, 'i', 52, 'Sketch the PDF export'); g('checkout -q main')
@@ -183,11 +183,9 @@ class Orbit:
     def type(self, t, delay=12, pause=.3): subprocess.run(['xdotool', 'type', '--window', self.win, '--delay', str(delay), t]); time.sleep(pause)
     def put(self, x, y): sh(f'xdotool mousemove {int(x * Z)} {int(y * Z)}'); self.at = (x, y)
     def glide(self, x, y, secs=.6):
-        x0, y0 = self.at; n = max(2, int(secs * 60)); t0 = time.time()
-        for i in range(1, n + 1):
-            k = i / n; k = k * k * (3 - 2 * k); sh(f'xdotool mousemove {int((x0 + (x - x0) * k) * Z)} {int((y0 + (y - y0) * k) * Z)}')
-            d = t0 + secs * i / n - time.time(); time.sleep(max(0, d))
-        self.at = (x, y)
+        x0, y0 = self.at; n = max(2, int(secs * 50)); c = []
+        for i in range(1, n + 1): k = i / n; k = k * k * (3 - 2 * k); c.append(f'mousemove {int((x0 + (x - x0) * k) * Z)} {int((y0 + (y - y0) * k) * Z)} sleep 0.017')
+        sh('xdotool ' + ' '.join(c)); self.at = (x, y)
     def click(self, x, y, b=1, pause=.4): self.put(x - 2, y); time.sleep(.15); self.put(x, y); time.sleep(.2); sh(f'xdotool mousedown {b}'); time.sleep(.12); sh(f'xdotool mouseup {b}'); time.sleep(pause)
     def tap(self, x, y, secs=.6, pause=.4): self.glide(x, y, secs); time.sleep(.2); sh('xdotool mousedown 1'); time.sleep(.1); sh('xdotool mouseup 1'); time.sleep(pause)
     def shot(self, name, wait=1.2, hide=True):

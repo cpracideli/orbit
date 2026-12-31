@@ -11,5 +11,5 @@ o.until(lambda: o.info(b).get('agent_waits_for') and o.info(c).get('agent_waits_
 o.cmd('OpenAgentMap', 3); o.shot('map'); o.cmd('ToggleSidebar', 2); o.shot('map2'); o.cmd('ToggleSidebar')
 o.call('focus', terminal=a); time.sleep(1)
 s = o.call('create_terminal', beside=a, direction='right', focus=True).get('terminal'); time.sleep(3)
-for c in ('git log --oneline -8', 'git status -sb', 'cat sales.json', 'cargo test'): o.call('run_command', terminal=s, command=c); time.sleep(1)
+for c in ('git log --oneline -7', 'cat src/csv.rs', 'cat sales.json', 'cargo test'): o.call('run_command', terminal=s, command=c); time.sleep(1)
 o.cmd('ToggleSidebar', 6); o.put(700, 893); o.shot('split'); o.click(806, 664); o.click(1100, 700); o.put(700, 893); o.shot('split2', 2); o.stop(); mock.kill()
