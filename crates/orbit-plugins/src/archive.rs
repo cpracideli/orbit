@@ -37,6 +37,8 @@ const CENTRAL_LEN: usize = 46;
 const LOCAL_LEN: usize = 30;
 
 const FLAG_UTF8: u16 = 1 << 11;
+/// The local header may leave the CRC and sizes as zero: they follow the data.
+const FLAG_DESCRIPTOR: u16 = 1 << 3;
 /// Encryption, patch data, strong encryption and masked headers.
 const FLAGS_REFUSED: u16 = 1 | 1 << 5 | 1 << 6 | 1 << 13;
 
@@ -194,6 +196,8 @@ struct Entry {
     crc: u32,
     packed: usize,
     size: u64,
+    /// Where the local header starts.
+    offset: usize,
     /// Where the compressed data starts.
     data: usize,
 }
@@ -237,6 +241,7 @@ fn read_directory(zip: &[u8]) -> Result<Vec<Entry>, String> {
     if at.checked_add(u32_at(record, 12) as usize) != Some(end) {
         return Err("the zip file is damaged or uses zip64".into());
     }
+    let start = at;
     let directory = &zip[..end];
     let mut entries = Vec::new();
     let mut total = 0u64;
@@ -260,6 +265,20 @@ fn read_directory(zip: &[u8]) -> Result<Vec<Entry>, String> {
     }
     if at != end {
         return Err("the zip file is damaged".into());
+    }
+    // Entries that share bytes, or reach into the directory, read differently elsewhere.
+    let mut ranges: Vec<_> = entries
+        .iter()
+        .map(|e| (e.offset, e.data + e.packed))
+        .collect();
+    ranges.sort_unstable();
+    let starts = ranges.iter().skip(1).map(|r| r.0).chain([start]);
+    if ranges
+        .iter()
+        .zip(starts)
+        .any(|(range, next)| range.1 > next)
+    {
+        return Err("the zip file has overlapping entries".into());
     }
     Ok(entries)
 }
@@ -302,9 +321,16 @@ fn read_entry(zip: &[u8], header: &[u8], raw_name: &[u8]) -> Result<Entry, Strin
     let offset = u32_at(header, 42) as usize;
     let local = slice(zip, offset, LOCAL_LEN)?;
     let name_len = usize::from(u16_at(local, 26));
+    // The CRC, packed size and size, in the same order in both headers.
+    let same_content = [0, 4, 8].iter().all(|field| {
+        let value = u32_at(local, 14 + field);
+        value == u32_at(header, 16 + field) || (value == 0 && flags & FLAG_DESCRIPTOR != 0)
+    });
     // A reader that trusts the local header must see the same file.
     if !local.starts_with(LOCAL_SIGNATURE)
+        || u16_at(local, 6) != flags
         || u16_at(local, 8) != method
+        || !same_content
         || slice(zip, offset + LOCAL_LEN, name_len)? != raw_name
     {
         return fail("the two headers of the entry differ");
@@ -319,6 +345,7 @@ fn read_entry(zip: &[u8], header: &[u8], raw_name: &[u8]) -> Result<Entry, Strin
         crc: u32_at(header, 16),
         packed,
         size,
+        offset,
         data,
     })
 }
@@ -390,17 +417,22 @@ fn write_entry(zip: &[u8], entry: &Entry, root: &Path) -> Result<(), String> {
     let mut content = Vec::new();
     // One byte more than declared is enough to notice a lie.
     let limit = entry.size + 1;
-    if entry.deflated {
-        DeflateDecoder::new(packed)
+    let used = if entry.deflated {
+        let mut decoder = DeflateDecoder::new(packed).take(limit);
+        decoder
+            .read_to_end(&mut content)
+            .map_err(|e| e.to_string())?;
+        decoder.get_ref().total_in()
+    } else {
+        packed
             .take(limit)
             .read_to_end(&mut content)
-    } else {
-        packed.take(limit).read_to_end(&mut content)
-    }
-    .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())? as u64
+    };
     let mut crc = Crc::new();
     crc.update(&content);
-    if content.len() as u64 != entry.size || crc.sum() != entry.crc {
+    // `used` also refuses data hidden after the end of the compressed stream.
+    if content.len() as u64 != entry.size || crc.sum() != entry.crc || used != entry.packed as u64 {
         return Err("the content does not match its size or checksum".into());
     }
     let mut options = fs::OpenOptions::new();
@@ -743,6 +775,63 @@ pub(crate) mod tests {
         let mut entry = item("a", "x");
         entry.local_name = Some("b".into());
         assert!(refused(&[entry]).contains("headers"));
+    }
+
+    /// Where the local and central headers of the last entry start.
+    fn last_headers(bytes: &[u8]) -> (usize, usize) {
+        let last = |signature: &[u8]| {
+            let mut windows = bytes.windows(4);
+            windows.rposition(|w| w == signature).unwrap()
+        };
+        (last(LOCAL_SIGNATURE), last(CENTRAL_SIGNATURE))
+    }
+
+    #[test]
+    fn refuses_a_local_header_that_describes_another_file() {
+        let good = zip(&[manifest("1.0.0", "[]"), item("a", "x")]);
+        let (local, central) = last_headers(&good);
+        // Flags, method, CRC, packed size and size.
+        for field in [6, 8, 14, 18, 22] {
+            let mut bytes = good.clone();
+            bytes[local + field] ^= 2;
+            let error = refused_bytes(&bytes);
+            assert!(error.contains("headers"), "{field}: {error}");
+        }
+        // Zeros are fine only when both headers say that the values follow the data.
+        let mut bytes = good.clone();
+        bytes[local + 14..local + 26].fill(0);
+        assert!(refused_bytes(&bytes).contains("headers"));
+        bytes[local + 6] |= FLAG_DESCRIPTOR as u8;
+        bytes[central + 8] |= FLAG_DESCRIPTOR as u8;
+        let config = tempfile::tempdir().unwrap();
+        assert!(unpack(config.path(), &bytes, None, None).is_ok());
+    }
+
+    #[test]
+    fn refuses_overlapping_entries_and_hidden_data() {
+        // The data of "a" is a complete entry named "b".
+        let inner = zip(&[item("b", "x")]);
+        let inner = inner[..last_headers(&inner).1].to_vec();
+        let mut outer = item("a", "");
+        outer.deflate = false;
+        outer.content = inner.clone();
+        let mut bytes = zip(&[manifest("1.0.0", "[]"), outer, item("b", "x")]);
+        let at = bytes.windows(inner.len()).position(|w| w == inner).unwrap();
+        let (_, central) = last_headers(&bytes);
+        bytes[central + 42..central + 46].copy_from_slice(&(at as u32).to_le_bytes());
+        assert!(refused_bytes(&bytes).contains("overlapping"));
+
+        // One more byte in the packed data than the compressed stream uses.
+        let mut bytes = zip(&[manifest("1.0.0", "[]"), item("a", "x")]);
+        let (local, central) = last_headers(&bytes);
+        bytes[local + 18] += 1;
+        bytes[central + 20] += 1;
+        let end = bytes.len() - END_LEN;
+        let start = u32_at(&bytes[end..], 16) + 1;
+        bytes.insert(start as usize - 1, 0);
+        let end = end + 1;
+        bytes[end + 16..end + 20].copy_from_slice(&start.to_le_bytes());
+        assert!(refused_bytes(&bytes).contains("does not match"));
     }
 
     #[test]
