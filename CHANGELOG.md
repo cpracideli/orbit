@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.128.0] - 2026-12-31
+
 ### Added
 
 - Plugin tabs on Linux: **Open in window** shows the plugin page in its own window, under the same restrictions as on Windows.
