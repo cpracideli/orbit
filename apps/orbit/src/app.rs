@@ -2771,6 +2771,8 @@ impl OrbitApp {
             event::listen_with(listen_dirty_close_events)
         } else if self.explorer_menu.is_open() {
             event::listen_with(explorer_menu::listen_explorer_menu_events)
+        } else if self.git_view.menu_open() {
+            event::listen_with(listen_branch_menu_events)
         } else if self.pending_link_open.is_some() {
             event::listen_with(listen_link_confirm_events)
         } else if self.pending_paste.is_some() {
@@ -2853,6 +2855,8 @@ impl OrbitApp {
             event::listen_with(listen_tab_rename_events)
         } else if self.welcome_visible() {
             event::listen_with(listen_welcome_events)
+        } else if self.git_tab_active() && self.git_view.branch_selected() {
+            event::listen_with(listen_git_branch_events)
         } else {
             event::listen_with(listen_app_events)
         };
@@ -5935,7 +5939,22 @@ impl OrbitApp {
                 if matches!(msg, git_view::Msg::Tick) {
                     self.refresh_comment_targets(self.git_view.root().map(Path::to_path_buf));
                 }
-                return self.git_view.update(msg).map(Message::GitView);
+                let menu = matches!(msg, git_view::Msg::Menu(_));
+                let had_dialog = self.git_view.has_dialog();
+                let task = self.git_view.update(msg).map(Message::GitView);
+                if menu {
+                    self.sync_terminal_focus();
+                }
+                // A barra lateral do Git tambem aparece ao lado de outras abas, mas as janelas da
+                // area ficam na aba dela.
+                if !had_dialog && self.git_view.has_dialog() && !self.git_tab_active() {
+                    let tab_id = self.open_tool_tab(ToolTabKind::Git);
+                    if let Some(tabs) = self.active_tabs_mut() {
+                        tabs.select_tab(tab_id);
+                    }
+                    self.sync_terminal_focus();
+                }
+                return task;
             }
             Message::Git(git_panel::Msg::Worktrees) => return self.open_worktrees(),
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
@@ -6867,6 +6886,17 @@ impl OrbitApp {
 
         if let Some([backdrop, overlay]) = self.view_explorer_menu() {
             return stack![behind(base), backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        if let Some(layers) = self
+            .git_view
+            .view_branch_menu(self.window_size, self.active_tokens)
+        {
+            let layers = layers.into_iter().map(|l| l.map(Message::GitView));
+            return iced::widget::Stack::with_children(std::iter::once(behind(base)).chain(layers))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
@@ -16806,6 +16836,7 @@ impl OrbitApp {
             || self.pending_close.is_some()
             || self.pending_dirty_close.is_some()
             || self.explorer_menu.is_open()
+            || self.git_view.menu_open()
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
             || self.first_run_open
@@ -26036,6 +26067,53 @@ fn listen_azure_events(event: Event, status: event::Status, window: window::Id) 
         return Some(msg);
     }
     crate::azure_panel::key_msg(&event, status).map(Message::Azure)
+}
+
+/// Menu de uma branch aberto: as setas andam, `Enter` escolhe e os atalhos dele valem.
+fn listen_branch_menu_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => git_view::menu_key(&key, &modified_key, modifiers)
+            .map(|key| Message::GitView(git_view::Msg::Menu(git_view::MenuMsg::Key(key)))),
+        _ => None,
+    }
+}
+
+/// Area de Git com uma branch escolhida: os atalhos do menu dela valem, quando nenhum campo de
+/// texto ficou com a tecla. O resto segue como em qualquer aba.
+fn listen_git_branch_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modified_key,
+        modifiers,
+        ..
+    }) = &event
+    {
+        let action = git_view::shortcut(key, modified_key, *modifiers)
+            .filter(|_| status == event::Status::Ignored);
+        if let Some(action) = action {
+            return Some(Message::GitView(git_view::Msg::BranchShortcut(action)));
+        }
+    }
+    listen_app_events(event, status, window)
 }
 
 /// Janela aberta na area de Git: Esc fecha.
