@@ -28,7 +28,8 @@ not a general Lottie player.
 you choose **Open model…** and pick a `.vrm` file of your own (VRM 0.x or 1.0,
 up to 100 MB). The file is read in the page: it is not uploaded, copied or
 saved, so you choose it again the next time the page loads. You are responsible
-for the license of the models you open. Like `lottie-mascot`, it is a tab, not a
+for the license of the models you open. Models with WebP or KTX2 textures
+probably fail to open or show without those textures. Like `lottie-mascot`, it is a tab, not a
 companion, and does not follow your agents.
 
 It draws with [three.js](https://threejs.org) and

@@ -5,6 +5,14 @@
 // any address: nothing is fetched, and the policy stays as it is.
 window.embeddedTextures = (parser) => ({
   name: "ORBIT_embedded_textures",
+  // A texture that names its image only in an extension is WebP, AVIF or KTX2. three.js
+  // takes some of those before loadTexture below is asked, so they are refused up front.
+  async beforeRoot() {
+    const textures = parser.json.textures ?? [];
+    if (textures.some((texture) => texture.source === undefined && texture.extensions)) {
+      throw new Error("The model uses an unsupported texture format.");
+    }
+  },
   async loadTexture(index) {
     const { json } = parser;
     const texture = json.textures[index];

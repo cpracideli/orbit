@@ -687,6 +687,20 @@ fn vrm_example_is_self_contained() {
     }
 }
 
+/// Runs the VRM example's loader over its vendored bundle. Skipped where Node is missing.
+#[test]
+fn vrm_example_refuses_textures_it_cannot_decode() {
+    let script = repo("scripts/vrm-example-vendor/textures.test.cjs");
+    match std::process::Command::new("node").arg(script).output() {
+        Ok(out) => assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}"),
+    }
+}
+
 fn type_of(schema: &Value) -> String {
     if let Some(name) = schema["$ref"].as_str() {
         return name.rsplit('/').next().unwrap().to_string();
