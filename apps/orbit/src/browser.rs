@@ -374,8 +374,10 @@ impl BrowserFallback {
 pub struct NativeBrowser {
     #[cfg(all(feature = "browser", target_os = "windows"))]
     embedded: embedded_windows::EmbeddedBrowser,
-    #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
+    #[cfg(all(feature = "browser", target_os = "windows"))]
     inner: native_windows::WindowsBrowser,
+    #[cfg(all(feature = "browser", target_os = "linux"))]
+    inner: crate::linux_gtk::LinuxBrowser,
     #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "linux"))))]
     _stub: (),
     fallback: BrowserFallback,
@@ -392,8 +394,10 @@ impl NativeBrowser {
         Self {
             #[cfg(all(feature = "browser", target_os = "windows"))]
             embedded: embedded_windows::EmbeddedBrowser::default(),
-            #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
+            #[cfg(all(feature = "browser", target_os = "windows"))]
             inner: native_windows::WindowsBrowser::new(),
+            #[cfg(all(feature = "browser", target_os = "linux"))]
+            inner: Default::default(),
             #[cfg(not(all(
                 feature = "browser",
                 any(target_os = "windows", target_os = "linux")
@@ -611,17 +615,22 @@ pub struct Viewport {
     pub height: f32,
 }
 
-/// Asks iced for the main window's native handle (`HWND`) so the WebView can be its child.
-/// Resolves to `None` on other targets and builds without the `browser` feature.
+/// Asks iced for the main window's native handle (`HWND` on Windows, the content `NSView` on
+/// macOS) so a WebView can be its child. The browser only embeds on Windows; plugin tabs use
+/// both. Resolves to `None` on other targets and builds without the `browser` feature.
 pub fn parent_window_task(id: iced::window::Id) -> iced::Task<Option<isize>> {
-    #[cfg(all(feature = "browser", target_os = "windows"))]
+    #[cfg(all(feature = "browser", any(target_os = "windows", target_os = "macos")))]
     {
+        use iced::window::raw_window_handle::RawWindowHandle;
         iced::window::run_with_handle(id, |handle| match handle.as_raw() {
-            iced::window::raw_window_handle::RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            #[cfg(target_os = "windows")]
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            #[cfg(target_os = "macos")]
+            RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
             _ => None,
         })
     }
-    #[cfg(not(all(feature = "browser", target_os = "windows")))]
+    #[cfg(not(all(feature = "browser", any(target_os = "windows", target_os = "macos"))))]
     {
         let _ = id;
         iced::Task::done(None)
@@ -799,7 +808,7 @@ impl Drop for NativeBrowser {
     }
 }
 
-#[cfg(all(feature = "browser", any(target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "browser", target_os = "windows"))]
 mod native_windows {
     use std::collections::VecDeque;
     use std::sync::{mpsc, Arc, Mutex};
@@ -810,18 +819,11 @@ mod native_windows {
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
     use tao::platform::run_return::EventLoopExtRunReturn;
-    #[cfg(target_os = "linux")]
-    use tao::platform::unix::{EventLoopBuilderExtUnix, WindowExtUnix};
-    #[cfg(target_os = "windows")]
     use tao::platform::windows::EventLoopBuilderExtWindows;
     use tao::window::{Icon as TaoIcon, WindowBuilder};
-    #[cfg(target_os = "linux")]
-    use wry::WebViewBuilderExtUnix;
-    #[cfg(target_os = "windows")]
     use wry::WebViewBuilderExtWindows;
     use wry::{NewWindowResponse, WebViewBuilder};
 
-    #[cfg(target_os = "windows")]
     use super::WEBVIEW2_BROWSER_ARGS;
     use super::{popup_action, BrowserEvent, PopupAction};
     use crate::i18n::{tr, trf};
@@ -900,7 +902,6 @@ mod native_windows {
             }
         }
 
-        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
         pub fn events(&self) -> Arc<Mutex<VecDeque<BrowserEvent>>> {
             Arc::clone(&self.events)
         }
@@ -1007,7 +1008,6 @@ mod native_windows {
         let nav_events = Arc::clone(&events);
         let title_events = Arc::clone(&events);
         let builder = WebViewBuilder::new().with_url(&initial_url);
-        #[cfg(target_os = "windows")]
         let builder = builder.with_additional_browser_args(WEBVIEW2_BROWSER_ARGS);
         let builder = builder
             .with_new_window_req_handler(|url, _features| new_window_response(&url))
@@ -1018,16 +1018,6 @@ mod native_windows {
             .with_document_title_changed_handler(move |title| {
                 push_event(&title_events, BrowserEvent::TitleChanged(title));
             });
-        // No Linux o WebKitGTK precisa de um container GTK; `build(&window)` so funciona em X11.
-        #[cfg(target_os = "linux")]
-        let built = match window.default_vbox() {
-            Some(vbox) => builder.build_gtk(vbox),
-            None => {
-                let _ = ready_tx.send(Err(tr("Falha ao criar janela do navegador").to_string()));
-                return;
-            }
-        };
-        #[cfg(not(target_os = "linux"))]
         let built = builder.build(&window);
         let webview = match built {
             Ok(wv) => wv,

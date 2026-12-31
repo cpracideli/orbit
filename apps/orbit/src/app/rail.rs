@@ -201,6 +201,7 @@ impl OrbitApp {
         .align_x(Alignment::Center);
 
         let extras = self.rail_extras();
+        let extra_count = extras.len();
         if !extras.is_empty() {
             top = top.push(
                 container(Space::new(Length::Fixed(20.0), Length::Fixed(1.0)))
@@ -244,10 +245,23 @@ impl OrbitApp {
                 Some(item),
             ));
         }
+        if !self.plugin_sidebars.is_empty() {
+            let active = is_active(ActivityItem::Plugins);
+            if active {
+                // After the extras, and their separator when there is one.
+                current = Some(fixed.len() + extra_count);
+            }
+            top = top.push(primary(
+                Icon::Blocks,
+                "Plugins",
+                ActivityItem::Plugins,
+                None,
+            ));
+        }
         // One highlight for the whole rail, which slides to the open section.
         let spot = current.map(|index| {
             let mut y = index as f32 * (dim::RAIL_BUTTON + dim::RAIL_GAP);
-            if index >= fixed.len() {
+            if index >= fixed.len() && extra_count > 0 {
                 y += 1.0 + dim::RAIL_GAP;
             }
             Rectangle::new(

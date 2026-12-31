@@ -31,6 +31,46 @@ Key rules:
 - `process.runtime`: `deno`, `node`, `python`, or `native` (`wasm` is reserved). `node`, `python`, and `native` run unsandboxed as the current user and require the `process:unsandboxed` capability. `deno` runs with `--no-prompt --no-remote --no-npm --no-config --no-lock` plus `--allow-net=<hosts>` only when `net:allowlist` and `net.allow` are granted.
 - `contributes.commands`: requires the `commands` capability. Each command `id` uses ASCII letters, digits, `.`, `-`, or `_` (max 64 bytes) and must be unique within the plugin.
 
+## Sidebar
+
+`contributes.sidebar` declares a panel that Orbit draws natively (no WebView). It requires the `ui:sidebar` capability. A **Plugins** button appears on the activity rail while at least one approved plugin has a sidebar; all sidebars are stacked in that panel.
+
+```json
+"contributes": {
+  "commands": [{ "id": "hello.run", "title": "Say hello" }],
+  "sidebar": {
+    "title": "Hello",
+    "nodes": [
+      { "type": "markdown", "text": "**Ready.** See the [docs](https://example.com)." },
+      { "type": "badge", "text": "idle", "tone": "neutral" },
+      { "type": "button", "label": "Say hello", "command": "hello.run" },
+      { "type": "list", "items": [{ "label": "Inbox", "badge": "3", "command": "hello.run" }] },
+      { "type": "tree", "items": [{ "label": "src", "children": [{ "label": "main.ts" }] }] }
+    ]
+  }
+}
+```
+
+| Node | Fields |
+| --- | --- |
+| `markdown` | `text` |
+| `badge` | `text`, optional `tone`: `neutral`, `success`, `warning`, `danger` |
+| `button` | `label`, `command` |
+| `list` | `items` (no `children`) |
+| `tree` | `items`, each with `label` and optional `badge`, `command`, `children` |
+
+Limits: 200 nodes and items together, 4 tree levels, 80 characters per title or label, 24 per badge, 4000 per markdown node (lines starting with more than 24 characters of indentation and list or quote markers are refused). Unknown fields and node types are rejected, and `command` must be one of the plugin's own `contributes.commands`.
+
+The process replaces the nodes (not the title) with a notification:
+
+```json
+{ "jsonrpc": "2.0", "method": "sidebar.set", "params": { "nodes": [] } }
+```
+
+The payload is capped at 32 KiB. Bursts are coalesced to the latest one, at most every 200 ms; an invalid update is dropped whole and the last valid one stays. Opening the panel does not start the process: it starts on the first command, and until then the declared nodes are shown. When the process ends, the declared nodes return; after a crash a notice is shown, and a plugin disabled for crashing repeatedly shows only the notice. Revoked, disabled or changed plugins disappear, and nothing is shown in Safe Mode.
+
+Links in markdown must be `http` or `https` and always ask for confirmation. Images are not loaded. Code blocks are shown without syntax highlighting. Control, bidirectional and invisible characters are removed, and a title, label or badge made only of them is refused.
+
 ## Creating a plugin
 
 ```bash
@@ -41,6 +81,12 @@ orbit plugin install ./hello
 ```
 
 `new` writes a `plugin.json`, a `main.ts` and a `README.md`: a Deno plugin with one command and no dependencies. The folder must not exist or be an empty folder; nothing is overwritten and a symbolic link is refused. The manifest asks for the Orbit version that created it or a newer one. It works in Safe Mode.
+
+### Examples and TypeScript types
+
+[`examples/plugins`](../examples/plugins) has five working plugins: a prompt enricher, a tool guard, a WebView tab, a Lottie animation in a tab and a sprite companion. Each passes `orbit plugin validate`; install one with `orbit plugin install examples/plugins/<name>`.
+
+[`sdk/plugin-sdk`](../sdk/plugin-sdk) has TypeScript types for `plugin.json`, the process protocol and hooks, and `window.orbit`, kept in step with Orbit through one JSON Schema and `cargo test` (its README lists what is not checked). It is not published: copy the types you need into your plugin folder, because Orbit requires every module to be inside it.
 
 ## Deno runtime
 
@@ -81,15 +127,51 @@ Use `orbit plugin` from a terminal:
 ```bash
 orbit plugin validate ./my-plugin
 orbit plugin install ./my-plugin   # shows permissions and requires typing "yes"
+orbit plugin install ./my-plugin.zip --sha256 <hash>
+orbit plugin install github:owner/repo@v1.2.0
+orbit plugin update --check        # shows newer versions, installs nothing
+orbit plugin update                # asks before each update
 orbit plugin list
 orbit plugin disable dev.example.hello
 orbit plugin remove dev.example.hello                # keeps the stored data
 orbit plugin remove dev.example.hello --delete-data  # deletes it too
 ```
 
-On Windows, run `install` with `start /wait orbit plugin install <folder>` from `cmd`.
+On Windows, run `install` and `update` with `start /wait`, as in `start /wait orbit plugin install <source>`, from `cmd`.
 
 Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in the folder, and capability set. If any file changes or the plugin is disabled, Orbit stops listing and running it until it is re-approved.
+
+### Zip files and GitHub
+
+`install` accepts a folder, a zip file or a pinned GitHub source:
+
+| Source | What is installed |
+| --- | --- |
+| `./my-plugin.zip` | The local file. |
+| `github:owner/repo@v1.2.0` | The only `.zip` asset of that release. |
+| `github:owner/repo@v1.2.0#my-plugin.zip` | That asset, when the release has several. |
+| `github:owner/repo@<40-digit commit id>` | The source of the repository at that commit. |
+
+- **Pinned:** a branch, `latest` or a short commit id is refused. A commit must be in the default branch, because GitHub also serves the commits of forks under the address of the original repository.
+- **SHA-256:** `--sha256 <hash>` is compared with the zip file before anything is unpacked. The hash GitHub publishes for a release asset is always checked too. With neither, as for local files and commits, `install` shows the hash and says it was not verified. A matching hash means the file was not altered; it does not make the plugin trustworthy.
+- **Layout:** `plugin.json` is at the top of the zip file, or inside its only top-level folder.
+- **Refused:** unsafe or absolute paths, links and special files, duplicate names (also when only the case differs), encryption, zip64, entries whose two headers differ or whose data overlaps, content that does not match its declared size or checksum, more than 2,000 files and folders, more than 16 nested folders, and more than 50 MiB, packed or unpacked.
+- **Network:** HTTPS only, and every redirect must stay on the GitHub download hosts. No credentials are sent, so private repositories are not supported.
+- **Review:** the files are unpacked in a temporary folder and nothing in them is run. They are installed only after you type `yes`. Another version of an installed plugin is reviewed again: `install` lists its new permissions, network hosts and hooks, and approving it disables the previous version. See [Updates](#updates).
+- In Safe Mode nothing is read, downloaded or installed.
+
+### Updates
+
+`orbit plugin update [<id>] [--check]` looks for newer releases of one plugin, or of all of them. Orbit never looks for updates or installs them on its own. `--check` only shows the installed and available versions, and does not need an interactive terminal.
+
+- **Which plugins:** those installed from GitHub, by release or by commit, whose files did not change since. Orbit records the source in `<config>/plugin-sources.json`. Plugins from a folder or a zip file are reported as not updatable, and so are those installed before Orbit kept this record: install them from GitHub again.
+- **Which release:** among the 50 most recent ones of the same repository, the one with the highest version above the installed one. The version is read from the tag: `v1.2.0`, `1.2.0`, or `name-v1.2.0` and `name/v1.2.0` when the installed tag starts with the same name. Prereleases are offered only when the installed version is one. If you chose an asset with `#<asset>.zip`, the new release must have it too; the version in its name may change.
+- **Checks:** the same as for a new install, SHA-256 included. The release must also have the same plugin `id`, the version its tag says, and a version higher than the installed one.
+- **Review:** every update needs a typed `yes`, because it brings new code. New permissions, network hosts and hooks are listed first, and are granted only by that answer.
+- **State:** an enabled plugin stays enabled, and a disabled one gets the new files but no approval. Stored data is kept.
+- **Refusal or failure:** the installed version stays as it was. The approval moves to the new version in one last step.
+- **Going back:** the previous version stays on disk, disabled. Install it again from its source to return to it; this does not undo changes the new version made to the stored data.
+- In Safe Mode nothing is looked up or updated.
 
 ### Settings > Plugins
 
@@ -105,7 +187,7 @@ Each plugin has one row (the approved version, or else the highest one) with its
 | Paused | Safe Mode is on. |
 
 - **Approving** happens only in the **Permissions Review** dialog. Turning a disabled plugin on opens it. It shows the SHA-256 prefix and every requested capability, warns about `process:unsandboxed` and about `ai:pre_prompt` seeing raw prompts, and lists sensitive permissions that were not requested.
-- **Install from Folder** reads the manifest of a local folder, shows the same dialog, and copies the files only after **Allow and enable**. Installing from GitHub or a zip file is not supported yet.
+- **Install from Folder** reads the manifest of a local folder, shows the same dialog, and copies the files only after **Allow and enable**. Zip files and GitHub sources are installed with `orbit plugin install` only, for now.
 - **Disable** withdraws the approval of every version. **Remove** asks for confirmation and deletes every installed version; data in `plugin-data` is kept (see `orbit plugin remove --delete-data` below).
 - Folders that could not be loaded are listed with the reason and can be removed.
 
@@ -371,7 +453,17 @@ A companion is a small character that shows what your agents are doing. It is de
 "contributes": { "companions": [{ "id": "buddy", "renderer": "sprite", "entry": "buddy/atlas.json" }] }
 ```
 
-This version of Orbit reads and checks the assets of the `sprite` and `svg` renderers, but does not draw them yet. Other renderers are reported as unsupported.
+Orbit draws `sprite` and `svg` companions natively, without a WebView. Other renderers are not drawn.
+
+There is no docked WebView companion yet. To show a Lottie animation, use a [WebView tab](#webview-tabs), as [`examples/plugins/lottie-mascot`](../examples/plugins/lottie-mascot) does. Such a page cannot follow agents, because tab pages receive no events yet. The page policy allows no remote files, so ship the player inside the plugin.
+
+- **Docked** (default): a card in the bottom-right corner of the window, over the workspace. **Floating**: drag the card anywhere between the top bar and the status bar. Menus and dialogs stay above it, and only the card takes the pointer.
+- **Click** the card to open the session it is talking about; a finished or failed result is then marked as seen. Focusing that tab does the same.
+- The card has *Float / Dock*, *Next* (with more than one companion) and *Hide*. The palette has `Companion: Show / Hide`, `Companion: Switch Docked / Floating` and `Companion: Next Companion`. Mode, position and visibility last until Orbit closes.
+- Companions load after the startup restore. Orbit checks them again every 5 seconds, so a plugin that is disabled, revoked, changed or removed disappears. Nothing is loaded in Safe Mode.
+- Only a multi-frame sprite redraws by itself. `svg` companions, a single frame, reduced motion, the software renderer and a hidden card never schedule a redraw.
+- A sprite sheet may be at most 4096 pixels on each side and its frames at most 64 MiB once decoded. A frame outside the image rejects the companion. Frames larger than 256 pixels are scaled down. Orbit loads at most 32 companions.
+- Embedded browser views are separate system windows and are drawn over the card.
 
 ### States
 
@@ -416,3 +508,62 @@ The states are `idle`, `thinking`, `working`, `finished`, `error` and `needs_app
 ```
 
 Each SVG is UTF-8, at most 512 KiB, and starts with `<svg`, after an optional XML declaration and comments. It must be static and self-contained: no scripts, event handlers, `foreignObject`, DOCTYPE, processing instructions, CSS imports or escapes. `href`, `src` and CSS `url()` may only point inside the same document (`#id`), so embed no `data:` images.
+
+Orbit also refuses a drawing that would be slow to draw: elements and references nested more than 64 levels deep, more than about 5,000 elements counting what `<use>` repeats (long path data, letters, filter steps, masks and clip paths count for more), patterns, markers, dashed strokes, and the `feTurbulence`, `feMorphology`, `feConvolveMatrix` and `feImage` filters. Ids must be unique, and a `<style>` may use `url()` only for gradients.
+
+## WebView tabs
+
+Open a tab from the Command Palette (`<plugin>: Open tab: <title>`). Tabs are not restored after a restart. Orbit embeds them on Windows (WebView2) and macOS (WKWebView, with a non-persistent data store). On Linux, where embedded WebViews do not work on Wayland, the tab shows `fallback` under an **Open in window** button that opens the page in a window of its own; closing the tab closes the window, and closing the window leaves the tab ready to open it again. Without a WebView, or if one cannot be created, the tab shows `fallback` or a notice. Disabling, revoking or changing the plugin, or Safe Mode, removes the WebView. An embedded page is hidden while an Orbit dialog or the floating terminal is open; a page in its own window stays visible. Requests for the camera and microphone are always denied. So are requests for location and clipboard reading on Windows and Linux; on macOS Orbit is not asked about those two and WebKit's own rules apply.
+
+The page has `window.orbit` with `apiVersion`, `call(method, params)`, `commands.run(id, args)` and `theme.current()`. Only `theme.current` and `commands.run` without `args` are executed; every other method answers `not_supported`.
+
+`contributes.tabs` requires `ui:tab`. A plugin may declare up to 8 tabs:
+
+```json
+{ "id": "main", "title": "Focus Buddy", "entry": "ui/index.html",
+  "fallback": [{ "type": "markdown", "text": "The chart needs a WebView, which this system does not have." }] }
+```
+
+`entry` must be an `.html` file inside the plugin. `fallback` takes the same nodes and limits as the [sidebar](#sidebar) and is shown where there is no WebView; without it Orbit shows a notice. Hooks and commands keep working.
+
+### Assets
+
+A tab loads its files from `orbit-plugin://<plugin id>/<path>`, only while the plugin is approved and its files are the approved ones. Paths that leave the version folder, links, files over 8 MiB and unknown types are refused. Served types: `html`, `js`, `mjs`, `css`, `json`, `txt`, `svg`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico`, `woff`, `woff2`, `wasm`. Every response carries:
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-src 'none'; form-action 'none'
+```
+
+Inline scripts, inline styles and `data:` URLs are therefore blocked.
+
+### Messages
+
+A call and its answer are JSON texts of at most 256 KiB:
+
+```json
+{ "v": 1, "id": "1", "view": "<view id>", "method": "storage.get", "params": { "key": "count" } }
+{ "v": 1, "id": "1", "ok": true, "result": 3 }
+{ "v": 1, "id": "1", "ok": false, "error": { "code": "denied", "message": "capability not granted" } }
+```
+
+Events arrive as `{ "v": 1, "event": "agent.status", "payload": {} }`. Unknown fields and methods are refused, and the view, the origin of the document and the capability are checked on every call. Every call needs `ui:tab`, plus:
+
+| Method | Params | Also needs |
+|---|---|---|
+| `events.subscribe`, `events.unsubscribe` | `name` | `events:read` |
+| `commands.run` | `id` (own command), `args` | `commands` |
+| `storage.get` | `key` | `storage` |
+| `storage.set` | `key`, `value` | `storage` |
+| `workspace.readText` | `path` (relative) | `fs:workspace_read` |
+| `theme.current` | | |
+| `net.fetch` | `url` (`https`, listed in `net.allow`), `init` | `net:allowlist` |
+| `process.request` | `method`, `params` | a `process` |
+
+`net.fetch` and `process.request` are validated and then answer `not_supported`.
+
+### Host obligations
+
+The message checks above do not touch the file system or the network. Whatever executes a validated call must also:
+
+- `workspace.readText`: only the path text is validated. Refuse symlinks and junctions that resolve outside the workspace, checking the resolved path of the file that is actually read.
+- `net.fetch` (before it is enabled): resolve the host and refuse private, loopback, link-local and other non-public addresses, connect only to an address that passed that check, and check every redirect again against `net.allow` and the same address rules.

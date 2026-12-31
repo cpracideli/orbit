@@ -1,7 +1,8 @@
-//! Changes to the installed plugins: install, disable and remove.
+//! Changes to the installed plugins: install, update, disable and remove.
 //!
 //! Plugins live in `<config>/plugins/<id>/<version>/` and approvals in
-//! `<config>/plugin-grants.json`. Nothing here runs plugin code. Links are never
+//! `<config>/plugin-grants.json`; `<config>/plugin-sources.json` remembers which GitHub source
+//! a version came from. Nothing here runs plugin code. Links are never
 //! followed out of the configuration folder. Nothing asks the user: the caller
 //! must show the plugin and get an explicit approval before [`install`].
 
@@ -11,16 +12,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use semver::Version;
+use serde::{Deserialize, Serialize};
 
-use crate::grants::GrantStore;
+use crate::github::Source;
+use crate::grants::{GrantStatus, GrantStore};
 use crate::manifest::{is_valid_id, is_valid_version};
 use crate::scan::{inspect, list_files, Plugin};
 
 /// File name of the approvals inside the configuration folder.
 pub const GRANTS_FILE: &str = "plugin-grants.json";
+/// File name of the record of where installed plugins were downloaded from.
+pub const SOURCES_FILE: &str = "plugin-sources.json";
 const PLUGINS_DIR: &str = "plugins";
 /// Copies are prepared here, where [`crate::scan()`] never looks.
-const STAGING_DIR: &str = "plugin-staging";
+pub(crate) const STAGING_DIR: &str = "plugin-staging";
 
 /// Reads the approvals. A damaged file is an error, so it is never overwritten.
 pub fn load_grants(config_dir: &Path) -> Result<GrantStore, String> {
@@ -40,11 +45,16 @@ pub fn load_grants(config_dir: &Path) -> Result<GrantStore, String> {
 
 /// Replaces the approvals file, readable only by the user on Unix.
 fn save_grants(config_dir: &Path, grants: &GrantStore) -> Result<(), String> {
+    save_json(config_dir, GRANTS_FILE, grants)
+}
+
+/// Replaces a file of the configuration folder in one step.
+fn save_json(config_dir: &Path, name: &str, value: &impl Serialize) -> Result<(), String> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
-    let path = config_dir.join(GRANTS_FILE);
-    let temporary = config_dir.join(format!("{GRANTS_FILE}.{}.{seq}.tmp", std::process::id()));
-    let bytes = serde_json::to_vec_pretty(grants).map_err(|e| e.to_string())?;
+    let path = config_dir.join(name);
+    let temporary = config_dir.join(format!("{name}.{}.{seq}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     let write = || -> io::Result<()> {
         // A leftover or a link with this name is removed, never written through.
         let _ = fs::remove_file(&temporary);
@@ -63,7 +73,71 @@ fn save_grants(config_dir: &Path, grants: &GrantStore) -> Result<(), String> {
     })
 }
 
-fn require_absolute(config_dir: &Path) -> Result<(), String> {
+/// Where an installed version was downloaded from. It is bound to the installed files, so it
+/// says nothing about a folder that was changed or replaced later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SourceRecord {
+    id: String,
+    version: String,
+    /// Lowercase hexadecimal SHA-256 of the plugin folder.
+    sha256: String,
+    /// The text [`Source::parse`] takes.
+    source: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct SourceRecords {
+    #[serde(default)]
+    sources: Vec<SourceRecord>,
+}
+
+impl SourceRecords {
+    fn load(config_dir: &Path) -> Result<Self, String> {
+        let path = config_dir.join(SOURCES_FILE);
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+                format!(
+                    "could not read where plugins came from in {} ({e}). Delete that file and install the plugins from GitHub again to update them",
+                    path.display()
+                )
+            }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Records the source of one version, or forgets it.
+    fn set(&mut self, plugin: &Plugin, source: Option<&Source>) {
+        let manifest = &plugin.manifest;
+        self.sources
+            .retain(|r| r.id != manifest.id || r.version != manifest.version);
+        if let Some(source) = source {
+            self.sources.push(SourceRecord {
+                id: manifest.id.clone(),
+                version: manifest.version.clone(),
+                sha256: plugin.sha256.clone(),
+                source: source.to_string(),
+            });
+        }
+    }
+}
+
+/// The GitHub source `plugin` was installed from, or why there is none to look at.
+pub(crate) fn source_of(config_dir: &Path, plugin: &Plugin) -> Result<Source, String> {
+    let manifest = &plugin.manifest;
+    let records = SourceRecords::load(config_dir)?;
+    let record = records
+        .sources
+        .iter()
+        .find(|r| r.id == manifest.id && r.version == manifest.version)
+        .ok_or("it was not installed from GitHub, or was installed before Orbit recorded that")?;
+    if record.sha256 != plugin.sha256 {
+        return Err("its files changed since it was installed".into());
+    }
+    Source::parse(&record.source)
+}
+
+pub(crate) fn require_absolute(config_dir: &Path) -> Result<(), String> {
     if config_dir.is_absolute() {
         Ok(())
     } else {
@@ -72,7 +146,7 @@ fn require_absolute(config_dir: &Path) -> Result<(), String> {
 }
 
 /// Whether `path` is a real folder. A link or a file is an error.
-fn real_dir(path: &Path) -> Result<bool, String> {
+pub(crate) fn real_dir(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => Err(format!("{} is not a real folder", path.display())),
@@ -81,7 +155,7 @@ fn real_dir(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn ensure_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_dir(path: &Path) -> Result<(), String> {
     if !real_dir(path)? {
         fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
     }
@@ -100,7 +174,117 @@ pub fn install(
     orbit: &Version,
 ) -> Result<PathBuf, String> {
     // Read first: a damaged approvals file stops before anything is copied.
-    let mut grants = load_grants(config_dir)?;
+    let grants = load_grants(config_dir)?;
+    commit(config_dir, source, approved, orbit, None, Some(grants))
+}
+
+/// Like [`install`], for files downloaded from `origin`, which is recorded for updates.
+pub fn install_from_github(
+    config_dir: &Path,
+    source: &Path,
+    approved: &Plugin,
+    origin: &Source,
+    orbit: &Version,
+) -> Result<PathBuf, String> {
+    let grants = load_grants(config_dir)?;
+    commit(
+        config_dir,
+        source,
+        approved,
+        orbit,
+        Some(origin),
+        Some(grants),
+    )
+}
+
+/// Installs a newer version of `installed`, which the user reviewed as `approved`.
+///
+/// `enabled` is whether `installed` was approved when the user was asked. An enabled plugin
+/// moves its approval to the new version; a disabled one gets the files and no approval.
+/// On any error the installed version, its approval and its data are as they were.
+pub(crate) fn update(
+    config_dir: &Path,
+    source: &Path,
+    approved: &Plugin,
+    installed: &Plugin,
+    enabled: bool,
+    origin: &Source,
+    orbit: &Version,
+) -> Result<PathBuf, String> {
+    let grants = load_grants(config_dir)?;
+    let current = inspect(&installed.dir, orbit)?;
+    if current != *installed || (grants.status(&current) == GrantStatus::Approved) != enabled {
+        return Err("the installed plugin changed during the update; try again".into());
+    }
+    let grants = enabled.then_some(grants);
+    commit(config_dir, source, approved, orbit, Some(origin), grants)
+}
+
+/// Puts the files in place, then approves them when `grants` is given.
+///
+/// Replacing the approvals file is the last step and the only one that changes which version
+/// runs. A failure before it undoes the others; after a crash the previous version is still
+/// the approved one.
+fn commit(
+    config_dir: &Path,
+    source: &Path,
+    approved: &Plugin,
+    orbit: &Version,
+    origin: Option<&Source>,
+    grants: Option<GrantStore>,
+) -> Result<PathBuf, String> {
+    require_absolute(config_dir)?;
+    let previous = match SourceRecords::load(config_dir) {
+        Ok(records) => Some(records),
+        Err(e) if origin.is_some() => return Err(e),
+        // A local install does not need this file.
+        Err(_) => None,
+    };
+    let (target, created) = place(config_dir, source, approved, orbit)?;
+    let finish = || {
+        if let Some(previous) = &previous {
+            let mut records = previous.clone();
+            records.set(approved, origin);
+            if records != *previous {
+                save_json(config_dir, SOURCES_FILE, &records)?;
+            }
+        }
+        if let Some(mut grants) = grants {
+            let mut installed = approved.clone();
+            installed.dir = target.clone();
+            // Only one version of a plugin id is approved at a time, so upgrading or
+            // downgrading does not leave stale capability grants behind.
+            grants.revoke_all(&approved.manifest.id);
+            grants.approve(&installed);
+            save_grants(config_dir, &grants)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = finish() {
+        if let Some(previous) = &previous {
+            if SourceRecords::load(config_dir).is_ok_and(|now| now != *previous) {
+                let _ = save_json(config_dir, SOURCES_FILE, previous);
+            }
+        }
+        if created {
+            let _ = fs::remove_dir_all(&target);
+            if let Some(id_dir) = target.parent() {
+                // Only succeeds when no other version is installed.
+                let _ = fs::remove_dir(id_dir);
+            }
+        }
+        return Err(error);
+    }
+    Ok(target)
+}
+
+/// Copies the reviewed files to their version folder. Returns it and whether it is new.
+fn place(
+    config_dir: &Path,
+    source: &Path,
+    approved: &Plugin,
+    orbit: &Version,
+) -> Result<(PathBuf, bool), String> {
     let manifest = &approved.manifest;
     if !is_valid_id(&manifest.id) {
         return Err(format!("{:?} is not a plugin id", manifest.id));
@@ -127,29 +311,22 @@ pub fn install(
                 manifest.id, manifest.version
             ));
         }
-    } else {
-        let staging = config_dir.join(STAGING_DIR);
-        ensure_dir(&staging)?;
-        let copy = staging.join(std::process::id().to_string());
-        if real_dir(&copy)? {
-            fs::remove_dir_all(&copy).map_err(|e| e.to_string())?;
-        }
-        let result = copy_verified(source, &copy, approved, orbit)
-            .and_then(|()| fs::rename(&copy, &target).map_err(|e| e.to_string()));
-        if result.is_err() {
-            let _ = fs::remove_dir_all(&copy);
-        }
-        let _ = fs::remove_dir(&staging);
-        result?;
+        return Ok((target, false));
     }
-    let mut installed = current;
-    installed.dir = target.clone();
-    // Only one version of a plugin id is approved at a time, so upgrading or
-    // downgrading does not leave stale capability grants behind.
-    grants.revoke_all(&manifest.id);
-    grants.approve(&installed);
-    save_grants(config_dir, &grants)?;
-    Ok(target)
+    let staging = config_dir.join(STAGING_DIR);
+    ensure_dir(&staging)?;
+    let copy = staging.join(std::process::id().to_string());
+    if real_dir(&copy)? {
+        fs::remove_dir_all(&copy).map_err(|e| e.to_string())?;
+    }
+    let result = copy_verified(source, &copy, approved, orbit)
+        .and_then(|()| fs::rename(&copy, &target).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&copy);
+    }
+    let _ = fs::remove_dir(&staging);
+    result?;
+    Ok((target, true))
 }
 
 fn copy_verified(
@@ -269,6 +446,14 @@ pub fn remove(config_dir: &Path, id: &str) -> Result<(), String> {
     if revoked {
         save_grants(config_dir, &grants)?;
     }
+    // Best effort: a record left behind only ever matches the same files.
+    if let Ok(mut records) = SourceRecords::load(config_dir) {
+        let before = records.sources.len();
+        records.sources.retain(|r| r.id != id);
+        if records.sources.len() != before {
+            let _ = save_json(config_dir, SOURCES_FILE, &records);
+        }
+    }
     match dir {
         Some(dir) => fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display())),
         None if revoked => Ok(()),
@@ -279,7 +464,6 @@ pub fn remove(config_dir: &Path, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grants::GrantStatus;
     use crate::manifest::MANIFEST_FILE;
     use crate::scan::scan;
 
@@ -329,6 +513,59 @@ mod tests {
         assert_eq!(load_grants(config).unwrap(), GrantStore::default());
         assert!(remove(config, ID).is_err());
         assert!(disable(config, ID).is_err());
+    }
+
+    #[test]
+    fn an_update_needs_the_plugin_as_it_was_reviewed() {
+        let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), from.path());
+        let origin = Source::parse("github:o/r@v1.0.0").unwrap();
+        let first = source(from);
+        let target = install_from_github(config, from, &first, &origin, &orbit()).unwrap();
+        let installed = inspect(&target, &orbit()).unwrap();
+        assert_eq!(source_of(config, &installed), Ok(origin.clone()));
+
+        let json = fs::read_to_string(from.join(MANIFEST_FILE)).unwrap();
+        fs::write(from.join(MANIFEST_FILE), json.replace("1.0.0", "1.1.0")).unwrap();
+        let second = inspect(from, &orbit()).unwrap();
+        let next = Source::parse("github:o/r@v1.1.0").unwrap();
+        let run = |enabled| update(config, from, &second, &installed, enabled, &next, &orbit());
+
+        // Disabled in another window while the person was reading.
+        disable(config, ID).unwrap();
+        assert!(run(true).is_err());
+        assert_eq!(status(config), [GrantStatus::NotApproved]);
+        approve(config, &installed, &orbit()).unwrap();
+        assert!(run(false).is_err());
+
+        // A step that fails after the files are in place undoes them.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| fs::set_permissions(config, fs::Permissions::from_mode(m)).unwrap();
+            fs::create_dir(config.join(STAGING_DIR)).unwrap();
+            mode(0o500);
+            // Permissions do not stop root.
+            let enforced = fs::write(config.join("probe"), "").is_err();
+            let result = enforced.then(|| run(true));
+            mode(0o700);
+            assert!(result.is_none_or(|r| r.is_err()));
+            assert!(!target.with_file_name("1.1.0").exists());
+        }
+        assert_eq!(status(config), [GrantStatus::Approved]);
+        assert_eq!(source_of(config, &installed), Ok(origin));
+
+        run(true).unwrap();
+        let expected = [GrantStatus::NotApproved, GrantStatus::Approved];
+        assert_eq!(status(config), expected);
+
+        // The same version from a folder is no longer from GitHub.
+        install(config, from, &second, &orbit()).unwrap();
+        let mut local = second.clone();
+        local.dir = target.with_file_name("1.1.0");
+        assert!(source_of(config, &local).is_err());
+        remove(config, ID).unwrap();
+        assert_eq!(SourceRecords::load(config), Ok(SourceRecords::default()));
     }
 
     #[test]

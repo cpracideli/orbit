@@ -9,12 +9,16 @@ use std::net::IpAddr;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 
+use crate::sidebar::{self, Node, Sidebar};
+
 /// File name of the manifest at the root of a plugin version folder.
 pub const MANIFEST_FILE: &str = "plugin.json";
 /// Largest manifest accepted, in bytes.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 /// Longest time a hook may ask for.
 pub const MAX_HOOK_TIMEOUT_MS: u64 = 10_000;
+/// Most tabs one plugin may contribute.
+pub const MAX_TABS: usize = 8;
 /// Most status bar items one plugin may contribute.
 pub const MAX_STATUS_ITEMS: usize = 3;
 /// Longest status bar text, in characters.
@@ -195,7 +199,11 @@ pub struct Command {
 pub struct Tab {
     pub id: String,
     pub title: String,
+    /// The HTML document of the tab, relative to the plugin folder.
     pub entry: String,
+    /// Native content shown where the WebView cannot be embedded.
+    #[serde(default)]
+    pub fallback: Vec<Node>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -228,6 +236,8 @@ pub struct Contributes {
     pub companions: Vec<Companion>,
     #[serde(default, rename = "statusBar")]
     pub status_bar: Vec<StatusItem>,
+    /// The native sidebar, drawn by Orbit.
+    pub sidebar: Option<Sidebar>,
 }
 
 /// A validated manifest. Build it with [`Manifest::parse`].
@@ -441,6 +451,16 @@ impl Manifest {
                 )));
             }
         }
+        if let Some(panel) = &c.sidebar {
+            self.require(Capability::UiSidebar, "contributes.sidebar")?;
+            if !is_label(&panel.title) || !sidebar::has_visible_text(&panel.title) {
+                return Err(ManifestError::Contribution("sidebar title".into()));
+            }
+            sidebar::check_nodes(&panel.nodes, &|id| {
+                c.commands.iter().any(|command| command.id == id)
+            })
+            .map_err(|e| ManifestError::Contribution(format!("sidebar: {e}")))?;
+        }
         let items = c
             .commands
             .iter()
@@ -457,8 +477,23 @@ impl Manifest {
                 return Err(ManifestError::Duplicate(format!("{kind} {id}")));
             }
         }
+        if c.tabs.len() > MAX_TABS {
+            return Err(ManifestError::Contribution(format!(
+                "at most {MAX_TABS} tabs"
+            )));
+        }
         for tab in &c.tabs {
             check_path(&tab.entry)?;
+            if !tab.entry.ends_with(".html") || !sidebar::has_visible_text(&tab.title) {
+                return Err(ManifestError::Contribution(format!(
+                    "tab {:?} needs a visible title and an .html entry",
+                    tab.id
+                )));
+            }
+            sidebar::check_nodes(&tab.fallback, &|id| {
+                c.commands.iter().any(|command| command.id == id)
+            })
+            .map_err(|e| ManifestError::Contribution(format!("tab fallback: {e}")))?;
         }
         for companion in &c.companions {
             check_path(&companion.entry)?;
@@ -480,6 +515,11 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+/// Whether `path` is relative and stays inside the plugin on every platform.
+pub(crate) fn is_safe_path(path: &str) -> bool {
+    check_path(path).is_ok()
 }
 
 /// Device names Windows refuses as a file name, with or without an extension.
@@ -601,6 +641,63 @@ mod tests {
         assert_eq!(manifest.id, "dev.example.focus-buddy");
         assert!(manifest.supports_orbit(&Version::new(0, 114, 0)));
         assert!(!manifest.supports_orbit(&Version::new(0, 109, 0)));
+    }
+
+    #[test]
+    fn a_sidebar_needs_its_capability_and_only_runs_own_commands() {
+        let panel = json!({ "title": "Buddy", "nodes": [
+            { "type": "button", "label": "Open", "command": "buddy.open" }
+        ] });
+        let mut manifest = base();
+        manifest["contributes"]["sidebar"] = panel;
+        let parse = |m: &Value| Manifest::parse(m.to_string().as_bytes());
+        assert!(matches!(
+            parse(&manifest),
+            Err(ManifestError::MissingCapability { .. })
+        ));
+        manifest["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("ui:sidebar"));
+        assert!(parse(&manifest).is_ok());
+        manifest["contributes"]["sidebar"]["title"] = json!("\u{200b}");
+        assert!(matches!(
+            parse(&manifest),
+            Err(ManifestError::Contribution(_))
+        ));
+        manifest["contributes"]["sidebar"]["title"] = json!("Buddy");
+        manifest["contributes"]["sidebar"]["nodes"][0]["command"] = json!("other.run");
+        assert!(matches!(
+            parse(&manifest),
+            Err(ManifestError::Contribution(_))
+        ));
+    }
+
+    #[test]
+    fn tabs_are_limited_and_strict() {
+        let tab = |id: &str| json!({ "id": id, "title": "T", "entry": "ui/index.html" });
+        let tabs = |n: usize| (0..n).map(|i| tab(&format!("t{i}"))).collect::<Vec<_>>();
+        assert!(with("/contributes/tabs", json!(tabs(MAX_TABS))).is_ok());
+        assert!(with("/contributes/tabs", json!(tabs(MAX_TABS + 1))).is_err());
+        for (field, value) in [
+            ("entry", json!("ui/index.js")),
+            ("entry", json!("../index.html")),
+            ("entry", json!("/index.html")),
+            ("title", json!("\u{200b}")),
+            ("icon", json!("x")),
+            (
+                "fallback",
+                json!([{ "type": "button", "label": "Go", "command": "other.run" }]),
+            ),
+            ("fallback", json!([{ "type": "iframe" }])),
+        ] {
+            let mut bad = tab("main");
+            bad[field] = value;
+            assert!(with("/contributes/tabs", json!([bad])).is_err(), "{field}");
+        }
+        let mut good = tab("main");
+        good["fallback"] = json!([{ "type": "button", "label": "Go", "command": "buddy.open" }]);
+        assert!(with("/contributes/tabs", json!([good])).is_ok());
     }
 
     #[test]

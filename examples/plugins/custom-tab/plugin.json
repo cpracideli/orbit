@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.example.custom-tab",
+  "name": "Custom Tab",
+  "version": "1.0.0",
+  "engines": {
+    "orbit": ">=0.128.0",
+    "pluginApi": "1"
+  },
+  "process": {
+    "runtime": "deno",
+    "entry": "main.ts"
+  },
+  "capabilities": [
+    "commands",
+    "ui:tab"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "ping",
+        "title": "Ping"
+      }
+    ],
+    "tabs": [
+      {
+        "id": "main",
+        "title": "Custom Tab",
+        "entry": "ui/index.html",
+        "fallback": [
+          {
+            "type": "markdown",
+            "text": "This tab needs a WebView."
+          },
+          {
+            "type": "button",
+            "label": "Ping",
+            "command": "ping"
+          }
+        ]
+      }
+    ]
+  }
+}

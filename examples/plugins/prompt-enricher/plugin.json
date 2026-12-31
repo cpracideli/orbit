@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "dev.example.prompt-enricher",
+  "name": "Prompt Enricher",
+  "version": "1.0.0",
+  "engines": {
+    "orbit": ">=0.128.0",
+    "pluginApi": "1"
+  },
+  "process": {
+    "runtime": "deno",
+    "entry": "main.ts"
+  },
+  "capabilities": [
+    "ai:pre_prompt"
+  ],
+  "hooks": [
+    {
+      "point": "prompt.context"
+    }
+  ]
+}

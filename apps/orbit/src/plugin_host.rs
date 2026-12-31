@@ -36,9 +36,13 @@ use orbit_core::agent_hooks::{ToolUse, MAX_RESPONSE};
 use orbit_core::secrets::mask_secrets;
 use orbit_core::SessionId;
 use orbit_host::flow_runner::{FlowHookReason, FlowHookReply, FlowHooks};
+use orbit_plugins::assets::{AssetRoot, WebViewSupport};
 use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Origin, Reason, MAX_HOOK_TEXT};
-use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, MAX_STATUS_TEXT};
+use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, Tab, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
+use orbit_plugins::sidebar::{
+    self, is_hidden, Item, Node, Sidebar, MAX_SIDEBAR_LABEL, MAX_SIDEBAR_UPDATE_BYTES,
+};
 use orbit_plugins::{
     scan, store, EventHub, EventKind, EventName, GrantStatus, GrantStore, Plugin, PluginEvent,
     StartError, Supervisor,
@@ -47,6 +51,8 @@ use semver::Version;
 use serde_json::json;
 
 use crate::cli_plugin::clean;
+use crate::i18n::trf;
+use crate::plugin_view::TabView;
 
 /// How long a plugin may take to answer a command before it is stopped.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -97,32 +103,118 @@ pub struct StatusItem {
     pub command: Option<String>,
 }
 
-/// Makes untrusted text safe for one line of the status strip: control, bidi and invisible
-/// characters are dropped, whitespace is collapsed and the length is capped.
-fn status_text(text: &str) -> String {
+/// The sidebar of one plugin. The texts are already safe to draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarView {
+    pub plugin: String,
+    pub plugin_name: String,
+    pub title: String,
+    pub nodes: Vec<Node>,
+    /// Buttons and items only work for a plugin with a process.
+    pub runnable: bool,
+    pub notice: Option<SidebarNotice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarNotice {
+    /// The process ended with an error; the declared content is back.
+    Crashed,
+    /// Crashed too often: nothing of it is shown until Orbit restarts.
+    Disabled,
+}
+
+/// Least time between two sidebar updates sent to the UI.
+const SIDEBAR_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Drops the language of fenced code blocks. Highlighting runs while the UI parses the markdown,
+/// and a few KiB of hostile code can keep it busy for seconds.
+fn without_code_languages(markdown: &str) -> String {
+    let line = |line: &str| {
+        let body = line.trim_start_matches(|c: char| c.is_ascii_digit() || " -*+>.)".contains(c));
+        let fence = ['`', '~'].into_iter().find_map(|mark| {
+            let info = body.trim_start_matches(mark);
+            let long = body.len() - info.len() >= 3;
+            // With a backtick after it, a run of backticks is inline code.
+            (long && !(mark == '`' && info.contains('`'))).then_some(info.len())
+        });
+        line[..line.len() - fence.unwrap_or(0)].to_string()
+    };
+    markdown
+        .split('\n')
+        .map(line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A tab title as it may be drawn.
+pub(crate) fn tab_title(tab: &Tab) -> String {
+    clean(&tab.title)
+}
+
+/// The sidebar texts as they may be drawn. Markdown keeps its lines and indentation.
+pub(crate) fn safe_nodes(nodes: &[Node]) -> Vec<Node> {
+    fn label(text: &str) -> String {
+        one_line(text, MAX_SIDEBAR_LABEL)
+    }
+    fn items(list: &[Item]) -> Vec<Item> {
+        list.iter()
+            .map(|item| Item {
+                label: label(&item.label),
+                badge: item.badge.as_deref().map(label),
+                command: item.command.clone(),
+                children: items(&item.children),
+            })
+            .collect()
+    }
+    nodes
+        .iter()
+        .map(|node| match node {
+            Node::List { items: list } => Node::List { items: items(list) },
+            Node::Tree { items: list } => Node::Tree { items: items(list) },
+            Node::Markdown { text } => {
+                let visible: String = text
+                    .chars()
+                    .map(|c| if c == '\t' { ' ' } else { c })
+                    .filter(|c| !is_hidden(*c))
+                    .collect();
+                Node::Markdown {
+                    text: without_code_languages(&visible),
+                }
+            }
+            Node::Badge { text, tone } => Node::Badge {
+                text: label(text),
+                tone: *tone,
+            },
+            Node::Button {
+                label: text,
+                command,
+            } => Node::Button {
+                label: label(text),
+                command: command.clone(),
+            },
+        })
+        .collect()
+}
+
+/// Makes untrusted text safe for one line: control, bidi and invisible characters are dropped,
+/// whitespace is collapsed and the length is capped at `max` characters.
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let visible: String = text
         .chars()
         .take(512)
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c,
-                    '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
-                    | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-                    | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
-                    | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-                    | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
-                    | '\u{e0000}'..='\u{e0fff}')
-        })
+        .filter(|c| !is_hidden(*c))
         .collect();
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= MAX_STATUS_TEXT {
+    if line.chars().count() <= max {
         return line;
     }
-    let mut cut: String = line.chars().take(MAX_STATUS_TEXT - 1).collect();
-    cut.push('…');
-    cut
+    let head: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", head.trim_end())
+}
+
+fn status_text(text: &str) -> String {
+    one_line(text, MAX_STATUS_TEXT)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,12 +231,18 @@ pub enum Failure {
 pub enum Update {
     Commands(Vec<PluginCommand>),
     Status(Vec<StatusItem>),
+    /// The sidebars of the approved plugins. Sent only when they change.
+    Sidebars(Vec<SidebarView>),
+    Tabs(Vec<TabView>),
     Failed {
         name: String,
         failure: Failure,
     },
     /// Whether an approved plugin has a prompt hook. Sent only when it changes.
     PromptHooks(bool),
+    /// The native companions of the approved plugins, decoded and ready to draw. Sent after
+    /// [`PluginHost::watch_companions`], whenever the set changes.
+    Companions(Vec<Arc<crate::companion_panel::Loaded>>),
     /// The prompt hooks of a [`PluginHost::prepare_prompt`] ended.
     Prompt {
         id: u64,
@@ -158,6 +256,7 @@ pub enum Update {
 }
 
 enum Request {
+    WatchCompanions,
     Refresh,
     Run {
         plugin: String,
@@ -505,6 +604,11 @@ impl PluginHost {
                             worker.refresh();
                             checked = Instant::now();
                         }
+                        Ok(Request::WatchCompanions) => {
+                            worker.companions = Some(Vec::new());
+                            worker.refresh();
+                            checked = Instant::now();
+                        }
                         Ok(Request::Run { plugin, command }) => worker.run(&plugin, &command),
                         Ok(Request::Prompt { id, text, origin }) => {
                             worker.prepare_prompt(id, text, origin);
@@ -579,6 +683,11 @@ impl PluginHost {
     /// Queues an event for the subscribed plugins. Never waits for them.
     pub fn publish(&self, event: PluginEvent) {
         self.events.publish(event);
+    }
+
+    /// Starts loading companions, which arrive as [`Update::Companions`].
+    pub fn watch_companions(&self) {
+        let _ = self.requests.send(Request::WatchCompanions);
     }
 
     pub fn run(&self, plugin: String, command: String) {
@@ -720,6 +829,8 @@ struct Worker {
     context_hooks: Arc<ContextHooks>,
     /// Whether an approved plugin has a `response.observe` hook, shared with the UI side.
     response_hooks: Arc<AtomicBool>,
+    /// Keys of the companions the UI has; `None` until it asks for them.
+    companions: Option<Vec<(String, String, String)>>,
     /// The same for `tool.guard`, shared with [`ToolGuards`].
     guards: Arc<GuardState>,
     /// The same for `flow.node.*`, shared with [`FlowPlugins`].
@@ -736,8 +847,25 @@ struct Worker {
     /// What the UI has, to send only changes.
     shown: Vec<StatusItem>,
     listed: Vec<PluginCommand>,
+    /// Approved sidebars by plugin id, with what the manifest declares.
+    panels: BTreeMap<String, Panel>,
+    /// The latest `sidebar.set` of each process, not yet read: a burst costs one parse.
+    panel_sets: HashMap<String, serde_json::Value>,
+    panel_nodes: HashMap<String, Vec<Node>>,
+    panel_crashed: HashSet<String>,
+    panels_shown: Vec<SidebarView>,
+    panels_sent: Option<Instant>,
+    /// Plugin id and checksum of each declared tab already sent.
+    tab_keys: Vec<(String, String, String)>,
     /// Event subscriptions and queues, shared with the UI side.
     events: Arc<EventHub>,
+}
+
+struct Panel {
+    name: String,
+    declared: Sidebar,
+    commands: Vec<String>,
+    runnable: bool,
 }
 
 /// The approved plugins, one version per id (the highest).
@@ -832,6 +960,7 @@ impl Worker {
             prompt_hooks: false,
             context_hooks: Arc::default(),
             response_hooks: Arc::default(),
+            companions: None,
             guards: Arc::default(),
             flow: Arc::default(),
             storage_queue: BTreeMap::new(),
@@ -842,6 +971,13 @@ impl Worker {
             texts: HashMap::new(),
             shown: Vec::new(),
             listed: Vec::new(),
+            panels: BTreeMap::new(),
+            panel_sets: HashMap::new(),
+            panel_nodes: HashMap::new(),
+            panel_crashed: HashSet::new(),
+            panels_shown: Vec::new(),
+            panels_sent: None,
+            tab_keys: Vec::new(),
             events: Arc::default(),
         }
     }
@@ -853,6 +989,9 @@ impl Worker {
     /// Something the UI shows or skips depends on what is approved.
     fn needs_recheck(&self) -> bool {
         !self.items.is_empty()
+            || !self.panels.is_empty()
+            || !self.tab_keys.is_empty()
+            || self.companions.as_ref().is_some_and(|c| !c.is_empty())
             || self.prompt_hooks
             || self.response_hooks.load(Ordering::SeqCst)
             || self.guards.any.load(Ordering::SeqCst)
@@ -900,7 +1039,67 @@ impl Worker {
         self.guards
             .finish(version, !with_tool_guards(&plugins, &grants).is_empty());
         self.collect_items(&plugins);
+        self.collect_panels(&plugins, &grants);
+        self.collect_companions(&plugins, &grants);
+        self.collect_tabs(&plugins, &grants);
         self.commands(&plugins)
+    }
+
+    /// Decodes the companions again only when the approved set changed.
+    fn collect_companions(&mut self, plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) {
+        let Some(known) = &self.companions else {
+            return;
+        };
+        let sources = crate::companion_panel::sources(plugins, grants);
+        let keys: Vec<_> = sources.iter().map(|s| s.key.clone()).collect();
+        if *known == keys {
+            return;
+        }
+        self.companions = Some(keys);
+        let loaded = crate::companion_panel::load(sources);
+        self.updates.push(Update::Companions(loaded));
+    }
+
+    /// Opens the assets of the declared tabs again only when the approved set changed.
+    fn collect_tabs(&mut self, plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) {
+        let allowed: Vec<&Plugin> = plugins
+            .values()
+            .filter(|p| !p.manifest.contributes.tabs.is_empty())
+            .filter(|p| grants.allows(p, Capability::UiTab))
+            .collect();
+        let keys: Vec<_> = allowed
+            .iter()
+            .flat_map(|p| {
+                p.manifest
+                    .contributes
+                    .tabs
+                    .iter()
+                    .map(|t| (p.manifest.id.clone(), p.sha256.clone(), t.id.clone()))
+            })
+            .collect();
+        if self.tab_keys == keys {
+            return;
+        }
+        self.tab_keys = keys;
+        let grants = Arc::new(grants.clone());
+        let embedded = crate::plugin_view::support() != WebViewSupport::Unavailable;
+        let tabs = allowed
+            .iter()
+            .flat_map(|p| {
+                let assets = embedded
+                    .then(|| AssetRoot::open(p, &grants, &self.orbit).ok().map(Arc::new))
+                    .flatten();
+                let grants = &grants;
+                p.manifest.contributes.tabs.iter().map(move |tab| TabView {
+                    plugin: (*p).clone(),
+                    plugin_name: clean(&p.manifest.name),
+                    tab: tab.clone(),
+                    assets: assets.clone(),
+                    grants: Arc::clone(grants),
+                })
+            })
+            .collect();
+        self.updates.push(Update::Tabs(tabs));
     }
 
     /// Stops the processes whose plugin was removed, disabled or changed.
@@ -1161,6 +1360,97 @@ impl Worker {
         });
     }
 
+    fn collect_panels(&mut self, plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) {
+        self.panels = plugins
+            .iter()
+            .filter(|(_, p)| grants.allows(p, Capability::UiSidebar))
+            .filter_map(|(id, p)| {
+                let contributes = &p.manifest.contributes;
+                let panel = Panel {
+                    name: clean(&p.manifest.name),
+                    declared: contributes.sidebar.clone()?,
+                    commands: contributes.commands.iter().map(|c| c.id.clone()).collect(),
+                    runnable: p.manifest.process.is_some(),
+                };
+                Some((id.clone(), panel))
+            })
+            .collect();
+        let panels = &self.panels;
+        self.panel_nodes.retain(|id, _| panels.contains_key(id));
+        self.panel_sets.retain(|id, _| panels.contains_key(id));
+        self.panel_crashed.retain(|id| panels.contains_key(id));
+    }
+
+    /// `sidebar.set`: only for an approved sidebar, and never past the size cap.
+    fn set_sidebar(&mut self, plugin: &str, params: Option<serde_json::Value>) {
+        let Some(params) = params else { return };
+        if !self.panels.contains_key(plugin) || self.stopping.contains(plugin) {
+            return;
+        }
+        if serde_json::to_vec(&params).is_ok_and(|json| json.len() <= MAX_SIDEBAR_UPDATE_BYTES) {
+            self.panel_sets.insert(plugin.to_string(), params);
+        }
+    }
+
+    /// Sends the sidebars when they differ from what the UI has, at most once per interval.
+    fn publish_sidebars(&mut self, now: Instant) {
+        // Only what processes send is throttled: a revocation or a crash shows at once.
+        let due = self
+            .panels_sent
+            .is_none_or(|sent| now.duration_since(sent) >= SIDEBAR_INTERVAL);
+        let sets = if due {
+            std::mem::take(&mut self.panel_sets)
+        } else {
+            HashMap::new()
+        };
+        if !sets.is_empty() {
+            self.panels_sent = Some(now);
+        }
+        for (id, params) in sets {
+            let Some(panel) = self.panels.get(&id) else {
+                continue;
+            };
+            let known = |command: &str| panel.commands.iter().any(|c| c == command);
+            // An invalid update is dropped whole and the last good one stays.
+            if let Ok(nodes) = sidebar::parse_update(params, known) {
+                self.panel_nodes.insert(id, nodes);
+            }
+        }
+        // However it was started again, by a command or by a hook, it is no longer crashed.
+        let running = &self.running;
+        self.panel_crashed.retain(|id| !running.contains_key(id));
+        let views: Vec<SidebarView> = self
+            .panels
+            .iter()
+            .map(|(id, panel)| {
+                let disabled = self.supervisor.is_disabled(id);
+                let nodes = self.panel_nodes.get(id).unwrap_or(&panel.declared.nodes);
+                SidebarView {
+                    plugin: id.clone(),
+                    plugin_name: panel.name.clone(),
+                    title: one_line(&panel.declared.title, MAX_SIDEBAR_LABEL),
+                    nodes: if disabled {
+                        Vec::new()
+                    } else {
+                        safe_nodes(nodes)
+                    },
+                    runnable: panel.runnable,
+                    notice: if disabled {
+                        Some(SidebarNotice::Disabled)
+                    } else {
+                        self.panel_crashed
+                            .contains(id)
+                            .then_some(SidebarNotice::Crashed)
+                    },
+                }
+            })
+            .collect();
+        if views != self.panels_shown {
+            self.panels_shown = views.clone();
+            self.updates.push(Update::Sidebars(views));
+        }
+    }
+
     /// Sends the status items when they differ from what the UI has.
     fn publish_status(&mut self) {
         let items: Vec<StatusItem> = self
@@ -1202,7 +1492,13 @@ impl Worker {
     }
 
     fn commands(&self, plugins: &BTreeMap<String, Plugin>) -> Vec<PluginCommand> {
-        plugins
+        let entry = |p: &Plugin, command: String, title: String| PluginCommand {
+            plugin: p.manifest.id.clone(),
+            plugin_name: clean(&p.manifest.name),
+            command,
+            title,
+        };
+        let commands = plugins
             .values()
             .filter(|p| p.manifest.process.is_some())
             .filter(|p| !self.supervisor.is_disabled(&p.manifest.id))
@@ -1211,17 +1507,21 @@ impl Worker {
                     .contributes
                     .commands
                     .iter()
-                    .map(|c| PluginCommand {
-                        plugin: p.manifest.id.clone(),
-                        plugin_name: clean(&p.manifest.name),
-                        command: c.id.clone(),
-                        title: clean(&c.title),
-                    })
+                    .map(move |c| entry(p, c.id.clone(), clean(&c.title)))
+            });
+        // Tabs need no process. Approval of the plugin covers `ui:tab`.
+        let tabs = plugins.values().flat_map(|p| {
+            p.manifest.contributes.tabs.iter().map(move |t| {
+                let title = trf("Abrir aba: {title}", &[("title", &tab_title(t))]);
+                entry(p, format!("tab:{}", t.id), title)
             })
-            .collect()
+        });
+        commands.chain(tabs).collect()
     }
 
     fn forget_texts(&mut self, id: &str) {
+        self.panel_sets.remove(id);
+        self.panel_nodes.remove(id);
         self.texts.retain(|(plugin, _), _| plugin != id);
     }
 
@@ -1397,6 +1697,8 @@ impl Worker {
                 EventKind::Message(Message::Notification { method, params }) => {
                     if method == "statusBar.set" {
                         self.set_status(&id, params);
+                    } else if method == "sidebar.set" {
+                        self.set_sidebar(&id, params);
                     }
                 }
                 EventKind::Stopped => {
@@ -1413,6 +1715,9 @@ impl Worker {
                 }
                 EventKind::Crashed { disabled, .. } => {
                     self.forget_texts(&id);
+                    if self.panels.contains_key(&id) {
+                        self.panel_crashed.insert(id.clone());
+                    }
                     self.storage_queue.remove(&id);
                     self.events.remove(&id);
                     self.running.remove(&id);
@@ -1445,6 +1750,7 @@ impl Worker {
             self.run(&id, &command);
         }
         self.publish_status();
+        self.publish_sidebars(now);
     }
 
     /// Answers `events.subscribe` and `events.unsubscribe`.
@@ -2081,6 +2387,312 @@ for line in sys.stdin:
         worker.tick(Instant::now());
         assert!(worker.shown.is_empty());
         wait(&mut worker, Worker::is_idle);
+    }
+
+    /// The SDK types come from this schema, so real traffic has to fit it in both directions.
+    #[test]
+    fn process_messages_match_the_sdk_schema() {
+        use crate::sdk_schema::{assert_fits, methods, sample};
+
+        // Everything a plugin may send, built from the schema alone.
+        let mut lines = Vec::new();
+        for kind in ["HostRequest", "PluginNotification"] {
+            for (method, schema) in methods(kind) {
+                let params = sample(&schema, |name| {
+                    if name == "text" { "live" } else { "s" }.into()
+                });
+                let mut message = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+                if kind == "HostRequest" {
+                    message["id"] = json!(method);
+                }
+                assert_fits(kind, &message);
+                lines.push(message.to_string());
+            }
+        }
+        // Subscribed again, as the samples end with `events.unsubscribe`.
+        let events = json!({ "events": ["terminal.closed"] });
+        let again = json!({ "jsonrpc": "2.0", "id": "again", "method": "events.subscribe", "params": events });
+        lines.push(again.to_string());
+
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "commands", "events:read", "storage",
+                             "ui:statusbar", "ui:sidebar"],
+            "contributes": {
+                "commands": [{ "id": "a.go", "title": "Go" }],
+                "statusBar": [{ "id": "s", "text": "idle" }],
+                "sidebar": { "title": "T", "nodes": [{ "type": "badge", "text": "idle" }] },
+            },
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("lines.txt"), lines.join("\n")).unwrap();
+        let code = "
+import json, os, sys
+here = os.path.dirname(__file__)
+out = os.path.join(here, '..', '..', '..', 'events.txt')
+for line in sys.stdin:
+    with open(out, 'a') as f:
+        f.write(line)
+    m = json.loads(line)
+    if m.get('method') == 'command.run':
+        print(open(os.path.join(here, 'lines.txt')).read(), flush=True)
+        print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': None}), flush=True)
+";
+        fs::write(source.path().join("main.py"), code).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        worker.tick(Instant::now());
+        worker.run(ID, "a.go");
+        received(config.path(), &mut worker, "\"again\"");
+        received(config.path(), &mut worker, "\"storage.keys\"");
+        wait(&mut worker, |w| {
+            w.panel_nodes.get(ID).is_some_and(Vec::is_empty)
+        });
+        assert_eq!(worker.shown[0].text, "live");
+        worker.events.publish(closed());
+        let got = received(config.path(), &mut worker, "events.event");
+
+        let mut answers = 0;
+        for line in got.lines() {
+            let message: Value = serde_json::from_str(line).unwrap();
+            let kind = match (message.get("method"), message.get("id")) {
+                (Some(_), Some(_)) => "OrbitRequest",
+                (Some(_), None) => "OrbitNotification",
+                _ => "RpcResponse",
+            };
+            assert_fits(kind, &message);
+            if kind == "RpcResponse" {
+                answers += 1;
+                assert!(message.get("result").is_some(), "{message}");
+                if message["id"].as_str().unwrap().starts_with("events.") {
+                    assert_fits("SubscriptionResult", &message["result"]);
+                }
+            }
+        }
+        assert_eq!(answers, methods("HostRequest").len() + 1);
+    }
+
+    #[test]
+    fn a_sidebar_keeps_the_last_valid_update_and_leaves_with_its_approval() {
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1,
+            "id": ID,
+            "name": "A",
+            "version": "1.0.0",
+            "engines": { "orbit": ">=0.1.0", "pluginApi": "1" },
+            "capabilities": ["ui:sidebar"],
+            "contributes": { "sidebar": { "title": "T\u{202e}", "nodes": [
+                { "type": "badge", "text": "idle" }
+            ] } }
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        let now = Instant::now();
+        worker.publish_sidebars(now);
+        assert_eq!(worker.panels_shown[0].title, "T");
+
+        let badge = |text: &str| json!({ "nodes": [{ "type": "badge", "text": text }] });
+        let shown = |worker: &Worker| worker.panels_shown[0].nodes.clone();
+        let is = |text: &str| {
+            vec![Node::Badge {
+                text: text.into(),
+                tone: Default::default(),
+            }]
+        };
+        worker.set_sidebar(ID, Some(badge("one")));
+        worker.set_sidebar(ID, Some(badge("two")));
+        worker.publish_sidebars(now);
+        assert_eq!(shown(&worker), is("two"));
+        // Throttled, then delivered.
+        worker.set_sidebar(ID, Some(badge("three")));
+        worker.publish_sidebars(now);
+        assert_eq!(shown(&worker), is("two"));
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL);
+        assert_eq!(shown(&worker), is("three"));
+        // Invalid and oversized updates are dropped.
+        worker.set_sidebar(ID, Some(json!({ "nodes": [{ "type": "image" }] })));
+        worker.set_sidebar(ID, Some(badge(&"x".repeat(MAX_SIDEBAR_UPDATE_BYTES))));
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL * 2);
+        assert_eq!(shown(&worker), is("three"));
+
+        store::disable(config.path(), ID).unwrap();
+        worker.recheck();
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL * 3);
+        assert!(worker.panels_shown.is_empty());
+    }
+
+    /// Installs a plugin whose process updates its sidebar on `a.go` and crashes on `a.die`.
+    fn install_sidebar() -> (TempDir, Worker) {
+        const CODE: &str = "
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m['params']['command'] == 'a.die':
+        sys.exit(3)
+    def show(nodes):
+        print(json.dumps({'jsonrpc': '2.0', 'method': 'sidebar.set', 'params': {'nodes': nodes}}))
+    show([{'type': 'badge', 'text': 'live'}])
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': None}), flush=True)
+";
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "commands", "ui:sidebar"],
+            "contributes": {
+                "commands": [{ "id": "a.go", "title": "Go" }, { "id": "a.die", "title": "Die" }],
+                "sidebar": { "title": "T", "nodes": [{ "type": "badge", "text": "idle" }] },
+            },
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), CODE).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        worker.tick(Instant::now());
+        (config, worker)
+    }
+
+    fn badges(worker: &Worker) -> Vec<&str> {
+        let nodes = worker.panels_shown.iter().flat_map(|panel| &panel.nodes);
+        nodes
+            .map(|node| match node {
+                Node::Badge { text, .. } => text.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crashed_sidebar_goes_back_to_its_content_and_recovers() {
+        let (_config, mut worker) = install_sidebar();
+        assert_eq!(badges(&worker), ["idle"]);
+        assert!(worker.is_idle(), "showing a sidebar starts no process");
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| badges(w) == ["live"]);
+
+        worker.run(ID, "a.die");
+        wait(&mut worker, Worker::is_idle);
+        assert_eq!(badges(&worker), ["idle"]);
+        let notice = |w: &Worker| w.panels_shown[0].notice;
+        assert_eq!(notice(&worker), Some(SidebarNotice::Crashed));
+        assert!(worker.panels_shown[0].runnable);
+
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| badges(w) == ["live"]);
+        assert_eq!(notice(&worker), None);
+    }
+
+    #[test]
+    fn a_restart_that_sends_no_sidebar_still_clears_the_crash_notice() {
+        let (_config, mut worker) = install_sidebar();
+        worker.run(ID, "a.die");
+        wait(&mut worker, Worker::is_idle);
+        assert_eq!(worker.panels_shown[0].notice, Some(SidebarNotice::Crashed));
+        // Hooks start processes without going through `run`.
+        worker.running.insert(ID.into(), String::new());
+        worker.publish_sidebars(Instant::now());
+        assert_eq!(worker.panels_shown[0].notice, None);
+    }
+
+    #[test]
+    fn a_sidebar_that_crashes_repeatedly_only_shows_the_notice() {
+        let (_config, mut worker) = install_sidebar();
+        for crash in 1..=orbit_plugins::supervisor::MAX_CRASHES {
+            assert_ne!(worker.panels_shown[0].notice, Some(SidebarNotice::Disabled));
+            worker.run(ID, "a.die");
+            wait(&mut worker, Worker::is_idle);
+            assert_eq!(failure(&worker), Some(Failure::Crashed), "crash {crash}");
+            worker.updates.clear();
+        }
+        let disabled = |w: &Worker| {
+            badges(w).is_empty() && w.panels_shown[0].notice == Some(SidebarNotice::Disabled)
+        };
+        assert!(disabled(&worker));
+        // Nothing brings it back: not a command, a late update or another read of the plugins.
+        worker.run(ID, "a.go");
+        assert!(worker.is_idle());
+        let late = json!({ "nodes": [{ "type": "badge", "text": "late" }] });
+        worker.set_sidebar(ID, Some(late));
+        worker.recheck();
+        worker.tick(Instant::now() + SIDEBAR_INTERVAL * 2);
+        assert!(disabled(&worker));
+    }
+
+    #[test]
+    fn a_running_sidebar_leaves_when_revoked_or_tampered_with() {
+        for tamper in [false, true] {
+            let (config, mut worker) = install_sidebar();
+            worker.run(ID, "a.go");
+            wait(&mut worker, |w| badges(w) == ["live"]);
+            if tamper {
+                fs::write(plugin_dir(config.path()).join("main.py"), "print()").unwrap();
+            } else {
+                store::disable(config.path(), ID).unwrap();
+            }
+            worker.recheck();
+            // Even what it sent before it was killed is ignored.
+            let late = json!({ "nodes": [{ "type": "badge", "text": "late" }] });
+            worker.set_sidebar(ID, Some(late));
+            worker.tick(Instant::now() + SIDEBAR_INTERVAL * 2);
+            assert!(worker.panels_shown.is_empty());
+            wait(&mut worker, Worker::is_idle);
+            assert!(worker.panels_shown.is_empty() && worker.panel_sets.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_update_cannot_run_the_command_of_another_plugin() {
+        let (_config, mut worker) = install_sidebar();
+        let button = |command: &str| {
+            json!({ "nodes": [
+                { "type": "tree", "items": [{ "label": "a", "children": [
+                    { "label": "b", "command": command }
+                ] }] }
+            ] })
+        };
+        let now = Instant::now() + SIDEBAR_INTERVAL;
+        worker.set_sidebar(ID, Some(button("other.run")));
+        worker.publish_sidebars(now);
+        assert_eq!(badges(&worker), ["idle"]);
+        worker.set_sidebar(ID, Some(button("a.go")));
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL);
+        assert!(matches!(
+            worker.panels_shown[0].nodes[..],
+            [Node::Tree { .. }]
+        ));
+        // Without an approved sidebar there is nothing to update.
+        worker.set_sidebar("dev.other", Some(button("a.go")));
+        assert!(worker.panel_sets.is_empty());
+    }
+
+    #[test]
+    fn sidebar_markdown_is_never_highlighted() {
+        for (text, safe) in [
+            ("```rust\nlet a;\n```", "```\nlet a;\n```"),
+            ("- a\n  > ~~~~ md x\nb", "- a\n  > ~~~~\nb"),
+            ("\u{200b}`\u{202e}``js", "```"),
+            ("```code``` text", "```code``` text"),
+            ("`a` and ``b``\n~~gone~~", "`a` and ``b``\n~~gone~~"),
+            ("1.\tx\u{2066}\n\n\u{1b}[31mred", "1. x\n\n[31mred"),
+        ] {
+            let nodes = safe_nodes(&[Node::Markdown { text: text.into() }]);
+            assert_eq!(nodes, [Node::Markdown { text: safe.into() }]);
+        }
     }
 
     #[test]

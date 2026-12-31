@@ -27,6 +27,7 @@ pub mod custom_agents;
 pub mod env_profiles;
 pub mod flow;
 pub mod git;
+pub mod git_branch;
 pub mod git_clone;
 pub mod git_conflict;
 pub mod git_extras;

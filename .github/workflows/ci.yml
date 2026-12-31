@@ -264,8 +264,8 @@ jobs:
       - name: Test PTY session on macOS
         run: cargo test --package orbit-pty
 
-      - name: Build release binary (without embedded browser)
-        run: cargo build --release --package orbit --no-default-features
+      - name: Build release binary (WKWebView for plugin tabs only)
+        run: cargo build --release --package orbit --features browser
 
       - name: Package macOS artifact
         run: |
