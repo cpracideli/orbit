@@ -36,8 +36,9 @@ use orbit_core::agent_hooks::{ToolUse, MAX_RESPONSE};
 use orbit_core::secrets::mask_secrets;
 use orbit_core::SessionId;
 use orbit_host::flow_runner::{FlowHookReason, FlowHookReply, FlowHooks};
+use orbit_plugins::assets::{AssetRoot, WebViewSupport};
 use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Origin, Reason, MAX_HOOK_TEXT};
-use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, MAX_STATUS_TEXT};
+use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, Tab, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
 use orbit_plugins::sidebar::{
     self, is_hidden, Item, Node, Sidebar, MAX_SIDEBAR_LABEL, MAX_SIDEBAR_UPDATE_BYTES,
@@ -50,6 +51,8 @@ use semver::Version;
 use serde_json::json;
 
 use crate::cli_plugin::clean;
+use crate::i18n::trf;
+use crate::plugin_view::TabView;
 
 /// How long a plugin may take to answer a command before it is stopped.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -143,8 +146,13 @@ fn without_code_languages(markdown: &str) -> String {
         .join("\n")
 }
 
+/// A tab title as it may be drawn.
+pub(crate) fn tab_title(tab: &Tab) -> String {
+    clean(&tab.title)
+}
+
 /// The sidebar texts as they may be drawn. Markdown keeps its lines and indentation.
-fn safe_nodes(nodes: &[Node]) -> Vec<Node> {
+pub(crate) fn safe_nodes(nodes: &[Node]) -> Vec<Node> {
     fn label(text: &str) -> String {
         one_line(text, MAX_SIDEBAR_LABEL)
     }
@@ -225,6 +233,7 @@ pub enum Update {
     Status(Vec<StatusItem>),
     /// The sidebars of the approved plugins. Sent only when they change.
     Sidebars(Vec<SidebarView>),
+    Tabs(Vec<TabView>),
     Failed {
         name: String,
         failure: Failure,
@@ -846,6 +855,8 @@ struct Worker {
     panel_crashed: HashSet<String>,
     panels_shown: Vec<SidebarView>,
     panels_sent: Option<Instant>,
+    /// Plugin id and checksum of each declared tab already sent.
+    tab_keys: Vec<(String, String, String)>,
     /// Event subscriptions and queues, shared with the UI side.
     events: Arc<EventHub>,
 }
@@ -966,6 +977,7 @@ impl Worker {
             panel_crashed: HashSet::new(),
             panels_shown: Vec::new(),
             panels_sent: None,
+            tab_keys: Vec::new(),
             events: Arc::default(),
         }
     }
@@ -978,6 +990,7 @@ impl Worker {
     fn needs_recheck(&self) -> bool {
         !self.items.is_empty()
             || !self.panels.is_empty()
+            || !self.tab_keys.is_empty()
             || self.companions.as_ref().is_some_and(|c| !c.is_empty())
             || self.prompt_hooks
             || self.response_hooks.load(Ordering::SeqCst)
@@ -1028,6 +1041,7 @@ impl Worker {
         self.collect_items(&plugins);
         self.collect_panels(&plugins, &grants);
         self.collect_companions(&plugins, &grants);
+        self.collect_tabs(&plugins, &grants);
         self.commands(&plugins)
     }
 
@@ -1044,6 +1058,48 @@ impl Worker {
         self.companions = Some(keys);
         let loaded = crate::companion_panel::load(sources);
         self.updates.push(Update::Companions(loaded));
+    }
+
+    /// Opens the assets of the declared tabs again only when the approved set changed.
+    fn collect_tabs(&mut self, plugins: &BTreeMap<String, Plugin>, grants: &GrantStore) {
+        let allowed: Vec<&Plugin> = plugins
+            .values()
+            .filter(|p| !p.manifest.contributes.tabs.is_empty())
+            .filter(|p| grants.allows(p, Capability::UiTab))
+            .collect();
+        let keys: Vec<_> = allowed
+            .iter()
+            .flat_map(|p| {
+                p.manifest
+                    .contributes
+                    .tabs
+                    .iter()
+                    .map(|t| (p.manifest.id.clone(), p.sha256.clone(), t.id.clone()))
+            })
+            .collect();
+        if self.tab_keys == keys {
+            return;
+        }
+        self.tab_keys = keys;
+        let grants = Arc::new(grants.clone());
+        let embedded = crate::plugin_view::support() == WebViewSupport::Embedded;
+        let tabs = allowed
+            .iter()
+            .flat_map(|p| {
+                let assets = embedded
+                    .then(|| AssetRoot::open(p, &grants, &self.orbit).ok().map(Arc::new))
+                    .flatten();
+                let grants = &grants;
+                p.manifest.contributes.tabs.iter().map(move |tab| TabView {
+                    plugin: (*p).clone(),
+                    plugin_name: clean(&p.manifest.name),
+                    tab: tab.clone(),
+                    assets: assets.clone(),
+                    grants: Arc::clone(grants),
+                })
+            })
+            .collect();
+        self.updates.push(Update::Tabs(tabs));
     }
 
     /// Stops the processes whose plugin was removed, disabled or changed.
@@ -1436,7 +1492,13 @@ impl Worker {
     }
 
     fn commands(&self, plugins: &BTreeMap<String, Plugin>) -> Vec<PluginCommand> {
-        plugins
+        let entry = |p: &Plugin, command: String, title: String| PluginCommand {
+            plugin: p.manifest.id.clone(),
+            plugin_name: clean(&p.manifest.name),
+            command,
+            title,
+        };
+        let commands = plugins
             .values()
             .filter(|p| p.manifest.process.is_some())
             .filter(|p| !self.supervisor.is_disabled(&p.manifest.id))
@@ -1445,14 +1507,16 @@ impl Worker {
                     .contributes
                     .commands
                     .iter()
-                    .map(|c| PluginCommand {
-                        plugin: p.manifest.id.clone(),
-                        plugin_name: clean(&p.manifest.name),
-                        command: c.id.clone(),
-                        title: clean(&c.title),
-                    })
+                    .map(move |c| entry(p, c.id.clone(), clean(&c.title)))
+            });
+        // Tabs need no process. Approval of the plugin covers `ui:tab`.
+        let tabs = plugins.values().flat_map(|p| {
+            p.manifest.contributes.tabs.iter().map(move |t| {
+                let title = trf("Abrir aba: {title}", &[("title", &tab_title(t))]);
+                entry(p, format!("tab:{}", t.id), title)
             })
-            .collect()
+        });
+        commands.chain(tabs).collect()
     }
 
     fn forget_texts(&mut self, id: &str) {

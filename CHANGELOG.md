@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Plugin WebView tabs (`contributes.tabs`): open them from the Command Palette. They are embedded on Windows; elsewhere the tab shows the plugin's fallback or a notice.
 - **Plugin sidebars**: an approved plugin with `ui:sidebar` can declare a native panel of lists, trees, markdown, badges and buttons, and its process can update it. A **Plugins** button shows on the activity rail only while there is one. See [docs/PLUGINS.md](docs/PLUGINS.md#sidebar).
 
 ## [0.126.0] - 2026-12-30

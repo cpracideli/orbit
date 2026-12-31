@@ -1,0 +1,436 @@
+//! WebViews of plugin tabs (`contributes.tabs`), apart from [`crate::browser::NativeBrowser`]:
+//! one view per tab, their own data directory, no pop-ups, downloads, external navigation or
+//! Windows sign-on. Assets and messages only go through the core in `orbit_plugins`.
+//!
+//! Only Windows embeds them for now; elsewhere the tab shows its declared fallback.
+
+use std::sync::Arc;
+
+use orbit_plugins::assets::{AssetRoot, WebViewSupport};
+use orbit_plugins::bridge::{Call, ErrorCode, Views};
+use orbit_plugins::grants::GrantStore;
+use orbit_plugins::manifest::Tab;
+use orbit_plugins::scan::Plugin;
+use serde_json::{json, Value};
+
+/// One declared tab of an approved plugin.
+#[derive(Debug, Clone)]
+pub struct TabView {
+    pub plugin: Plugin,
+    /// Safe to draw.
+    pub plugin_name: String,
+    pub tab: Tab,
+    /// The files to serve; absent without an embedded WebView or if they changed.
+    #[cfg_attr(not(all(windows, feature = "browser")), allow(dead_code))]
+    pub assets: Option<Arc<AssetRoot>>,
+    pub grants: Arc<GrantStore>,
+}
+
+impl PartialEq for TabView {
+    fn eq(&self, other: &Self) -> bool {
+        self.plugin.manifest.id == other.plugin.manifest.id
+            && self.plugin.sha256 == other.plugin.sha256
+            && self.tab == other.tab
+    }
+}
+
+impl Eq for TabView {}
+
+/// What this build and machine can do for a plugin tab.
+pub fn support() -> WebViewSupport {
+    #[cfg(all(windows, feature = "browser"))]
+    if wry::webview_version().is_ok() {
+        return WebViewSupport::Embedded;
+    }
+    WebViewSupport::Unavailable
+}
+
+/// The page's colors, answered to `theme.current`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageTheme {
+    pub dark: bool,
+    pub background: String,
+    pub surface: String,
+    pub text: String,
+    pub accent: String,
+}
+
+/// The answer to one message, and the command it asked the host to run.
+#[derive(Debug, PartialEq)]
+pub struct Reply {
+    pub json: Option<String>,
+    pub run: Option<(String, String)>,
+}
+
+/// Validates one message with the core and executes what Orbit can. Calls without an executor
+/// (storage, events, files, network) are refused with `not_supported`.
+pub fn answer(
+    views: &Views,
+    grants: &GrantStore,
+    view: &str,
+    origin: &str,
+    body: &str,
+    theme: &PageTheme,
+) -> Reply {
+    let failure = |id: Option<String>, code: ErrorCode, message: &str| {
+        id.map(|id| {
+            json!({ "v": 1, "id": id, "ok": false,
+                    "error": { "code": code, "message": message } })
+            .to_string()
+        })
+    };
+    let request = match views.validate(grants, view, &document_origin(origin), body) {
+        Ok(request) => request,
+        Err(refusal) => {
+            return Reply {
+                json: failure(refusal.id, refusal.error.code, refusal.error.message),
+                run: None,
+            }
+        }
+    };
+    let success = |result: Value| {
+        Some(json!({ "v": 1, "id": request.id, "ok": true, "result": result }).to_string())
+    };
+    match request.call {
+        Call::Theme => Reply {
+            json: success(json!({
+                "dark": theme.dark,
+                "background": theme.background,
+                "surface": theme.surface,
+                "text": theme.text,
+                "accent": theme.accent,
+            })),
+            run: None,
+        },
+        Call::RunCommand {
+            command,
+            args: Value::Null,
+        } => Reply {
+            json: success(Value::Null),
+            run: Some((request.plugin, command)),
+        },
+        _ => Reply {
+            json: failure(
+                Some(request.id),
+                ErrorCode::NotSupported,
+                "not supported yet",
+            ),
+            run: None,
+        },
+    }
+}
+
+/// WebView2 serves a custom scheme as `http://<scheme>.<host>/`; both forms name one origin.
+/// Every request under that prefix is answered by Orbit itself, never by the network.
+fn document_origin(url: &str) -> String {
+    match url.strip_prefix("http://orbit-plugin.") {
+        Some(rest) => format!("orbit-plugin://{rest}"),
+        None => url.to_string(),
+    }
+}
+
+#[cfg(all(windows, feature = "browser"))]
+pub use windows_host::Host;
+
+#[cfg(not(all(windows, feature = "browser")))]
+pub use no_host::Host;
+
+#[cfg(not(all(windows, feature = "browser")))]
+mod no_host {
+    use super::TabView;
+    use crate::browser::Viewport;
+
+    /// No WebView is ever created on this system.
+    #[derive(Default)]
+    pub struct Host;
+
+    impl Host {
+        pub fn set_parent(&mut self, _: Option<isize>) {}
+        pub fn set_viewport(&mut self, _: Viewport) {}
+        pub fn open(&mut self, _: u64, _: &TabView) -> Result<(), String> {
+            Ok(())
+        }
+        pub fn contains(&self, _: u64) -> bool {
+            false
+        }
+        pub fn is_empty(&self) -> bool {
+            true
+        }
+        pub fn show_only(&mut self, _: Option<u64>) {}
+        pub fn retain(&mut self, _: impl Fn(u64) -> bool) {}
+        pub fn messages(&mut self) -> Vec<(u64, String, String)> {
+            Vec::new()
+        }
+        pub fn reply(&self, _: u64, _: &str) {}
+    }
+}
+
+#[cfg(all(windows, feature = "browser"))]
+mod windows_host {
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, VecDeque};
+    use std::num::NonZeroIsize;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use wry::dpi::{LogicalPosition, LogicalSize};
+    use wry::http::{Request, Response};
+    use wry::raw_window_handle::{
+        HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+    };
+    use wry::{NewWindowResponse, Rect, WebContext, WebView, WebViewBuilder};
+
+    use orbit_plugins::bridge::MAX_MESSAGE_BYTES;
+
+    use super::{document_origin, TabView};
+    use crate::browser::Viewport;
+
+    /// Messages kept between two ticks; the rest are dropped.
+    const MAX_QUEUED: usize = 64;
+
+    struct ParentWindow(NonZeroIsize);
+
+    impl HasWindowHandle for ParentWindow {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let raw = RawWindowHandle::Win32(Win32WindowHandle::new(self.0));
+            // SAFETY: the main Orbit window lives until the process exits.
+            Ok(unsafe { WindowHandle::borrow_raw(raw) })
+        }
+    }
+
+    type Queue = Arc<Mutex<VecDeque<(u64, String, String)>>>;
+
+    struct View {
+        webview: WebView,
+        visible: bool,
+    }
+
+    /// The child WebViews, used only from the UI thread.
+    #[derive(Default)]
+    pub struct Host {
+        parent: Option<NonZeroIsize>,
+        viewport: Option<Viewport>,
+        views: BTreeMap<u64, View>,
+        context: Option<WebContext>,
+        queue: Queue,
+    }
+
+    fn rect(viewport: Viewport) -> Rect {
+        Rect {
+            position: LogicalPosition::new(viewport.x as f64, viewport.y as f64).into(),
+            size: LogicalSize::new(
+                viewport.width.max(0.0) as f64,
+                viewport.height.max(0.0) as f64,
+            )
+            .into(),
+        }
+    }
+
+    /// Apart from the browser's profile.
+    fn data_dir() -> PathBuf {
+        std::env::temp_dir().join("orbit-plugin-webview")
+    }
+
+    fn init_script(view: u64) -> String {
+        format!(
+            r#"(() => {{
+  const waiting = new Map();
+  let next = 0;
+  const call = (method, params) => new Promise((resolve, reject) => {{
+    const id = String(++next);
+    waiting.set(id, {{ resolve, reject }});
+    window.ipc.postMessage(JSON.stringify({{ v: 1, id, view: "{view}", method, params }}));
+  }});
+  window.__orbitReply = (m) => {{
+    const w = waiting.get(m.id);
+    if (!w) return;
+    waiting.delete(m.id);
+    m.ok ? w.resolve(m.result) : w.reject(m.error);
+  }};
+  window.orbit = Object.freeze({{
+    apiVersion: 1,
+    call,
+    commands: {{ run: (id, args) => call("commands.run", {{ id, args }}) }},
+    theme: {{ current: () => call("theme.current") }},
+  }});
+}})();"#
+        )
+    }
+
+    impl Host {
+        pub fn set_parent(&mut self, hwnd: Option<isize>) {
+            self.parent = hwnd.and_then(NonZeroIsize::new);
+        }
+
+        pub fn set_viewport(&mut self, viewport: Viewport) {
+            self.viewport = Some(viewport);
+            for view in self.views.values() {
+                let _ = view.webview.set_bounds(rect(viewport));
+            }
+        }
+
+        /// Creates the hidden WebView of a tab, once the window and the area are known.
+        pub fn open(&mut self, id: u64, tab: &TabView) -> Result<(), String> {
+            let (Some(parent), Some(viewport), Some(assets)) =
+                (self.parent, self.viewport, tab.assets.clone())
+            else {
+                return match tab.assets {
+                    Some(_) => Ok(()),
+                    None => Err("the plugin files cannot be served".to_string()),
+                };
+            };
+            let url = assets.url(&tab.tab);
+            let grants = Arc::clone(&tab.grants);
+            let own = format!("orbit-plugin://{}/", tab.plugin.manifest.id);
+            let queue = Arc::clone(&self.queue);
+            let context = self
+                .context
+                .get_or_insert_with(|| WebContext::new(Some(data_dir())));
+            let webview = WebViewBuilder::new_with_web_context(context)
+                .with_bounds(rect(viewport))
+                .with_visible(false)
+                .with_incognito(true)
+                .with_initialization_script(init_script(id))
+                .with_custom_protocol("orbit-plugin".into(), move |_, request| {
+                    let url = request.uri().to_string();
+                    respond(assets.resolve(&document_origin(&url), &grants).ok())
+                })
+                .with_ipc_handler(move |request: Request<String>| {
+                    let origin = request.uri().to_string();
+                    let body = request.into_body();
+                    if body.len() > MAX_MESSAGE_BYTES {
+                        return;
+                    }
+                    if let Ok(mut queue) = queue.lock() {
+                        if queue.len() < MAX_QUEUED {
+                            queue.push_back((id, origin, body));
+                        }
+                    }
+                })
+                .with_navigation_handler(move |url| document_origin(&url).starts_with(&own))
+                .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+                .with_download_started_handler(|_, _| false)
+                .with_url(url)
+                .build_as_child(&ParentWindow(parent))
+                .map_err(|err| err.to_string())?;
+            self.views.insert(
+                id,
+                View {
+                    webview,
+                    visible: false,
+                },
+            );
+            Ok(())
+        }
+
+        pub fn contains(&self, id: u64) -> bool {
+            self.views.contains_key(&id)
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.views.is_empty()
+        }
+
+        pub fn show_only(&mut self, shown: Option<u64>) {
+            for (id, view) in &mut self.views {
+                let visible = Some(*id) == shown;
+                if view.visible != visible {
+                    view.visible = visible;
+                    let _ = view.webview.set_visible(visible);
+                    if !visible {
+                        let _ = view.webview.focus_parent();
+                    }
+                }
+            }
+        }
+
+        pub fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+            self.views.retain(|id, view| {
+                let kept = keep(*id);
+                if !kept {
+                    let _ = view.webview.focus_parent();
+                }
+                kept
+            });
+        }
+
+        pub fn messages(&mut self) -> Vec<(u64, String, String)> {
+            self.queue
+                .lock()
+                .map(|mut queue| queue.drain(..).collect())
+                .unwrap_or_default()
+        }
+
+        /// `json` is a JSON document, which is also a JavaScript literal.
+        pub fn reply(&self, id: u64, json: &str) {
+            if let Some(view) = self.views.get(&id) {
+                let _ = view
+                    .webview
+                    .evaluate_script(&format!("window.__orbitReply({json})"));
+            }
+        }
+    }
+
+    fn respond(asset: Option<orbit_plugins::assets::Asset>) -> Response<Cow<'static, [u8]>> {
+        let mut builder = Response::builder();
+        let body = match asset {
+            Some(asset) => {
+                for (name, value) in asset.headers() {
+                    builder = builder.header(name, value);
+                }
+                Cow::Owned(asset.bytes)
+            }
+            None => {
+                builder = builder.status(404);
+                Cow::Borrowed(&[][..])
+            }
+        };
+        builder
+            .body(body)
+            .unwrap_or_else(|_| Response::new(Cow::Borrowed(&[][..])))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webview2_origin_maps_to_the_plugin_scheme() {
+        assert_eq!(
+            document_origin("http://orbit-plugin.dev.a/ui/index.html"),
+            "orbit-plugin://dev.a/ui/index.html"
+        );
+        assert_eq!(
+            document_origin("https://example.com/"),
+            "https://example.com/"
+        );
+    }
+
+    #[test]
+    fn a_message_from_an_unknown_view_gets_no_answer_and_runs_nothing() {
+        let theme = PageTheme {
+            dark: true,
+            background: "#000000".into(),
+            surface: "#111111".into(),
+            text: "#ffffff".into(),
+            accent: "#3366ff".into(),
+        };
+        let body = r#"{"v":1,"id":"1","view":"1","method":"theme.current"}"#;
+        let reply = answer(
+            &Views::default(),
+            &GrantStore::default(),
+            "1",
+            "orbit-plugin://dev.a/",
+            body,
+            &theme,
+        );
+        assert_eq!(
+            reply,
+            Reply {
+                json: None,
+                run: None
+            }
+        );
+    }
+}

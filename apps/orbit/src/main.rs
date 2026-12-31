@@ -78,6 +78,7 @@ mod palette;
 mod paste_guard;
 mod pdf_viewer;
 mod plugin_host;
+mod plugin_view;
 mod plugins_settings;
 mod process_panel;
 mod queue_panel;
@@ -220,6 +221,7 @@ fn main() -> iced::Result {
                 app.preview_theme_task(),
             ]);
             app.sync_embedded_browser();
+            app.sync_plugin_views();
             app.track_tab_mru();
             iced::Task::batch([
                 task,

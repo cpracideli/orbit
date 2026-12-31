@@ -40,6 +40,7 @@ mod notes_names;
 mod output_cards;
 mod phone_agent;
 mod plugin_sidebar;
+mod plugin_tabs;
 mod pr_notices;
 mod project_config_ui;
 mod project_icon;
@@ -843,6 +844,7 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     PluginHost(crate::plugin_host::Update),
+    PluginTab(plugin_tabs::Msg),
     Plugins(crate::plugins_settings::Msg),
     PromptHooks(prompt_hooks::Msg),
     Companion(crate::companion_panel::Msg),
@@ -1783,6 +1785,7 @@ pub struct OrbitApp {
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
     plugin_sidebars: Vec<plugin_sidebar::Panel>,
+    plugin_tabs: plugin_tabs::PluginTabs,
     companion: crate::companion_panel::Panel,
     /// Whether the plugin worker was started for companions, and asked for them.
     companion_started: bool,
@@ -2514,6 +2517,7 @@ impl OrbitApp {
             plugin_updates: None,
             plugin_status: Vec::new(),
             plugin_sidebars: Vec::new(),
+            plugin_tabs: Default::default(),
             prompt_hooks: Default::default(),
             palette,
             detected_agents: Vec::new(),
@@ -2980,6 +2984,12 @@ impl OrbitApp {
                     .map(|_| Message::BrowserEventsTick),
             );
         }
+        if self.plugin_tabs.has_webview() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(100))
+                    .map(|_| Message::PluginTab(plugin_tabs::Msg::Tick)),
+            );
+        }
         if self.native_browser.is_embedded() {
             subs.push(event::listen_with(listen_browser_focus_events));
         }
@@ -3343,14 +3353,13 @@ impl OrbitApp {
                 self.sync_palette_theme_preview();
             }
             Message::PluginHost(update) => return self.plugin_update(update),
+            Message::PluginTab(msg) => self.plugin_tab_message(msg),
             Message::Plugins(msg) => return self.handle_plugins(msg),
             Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
             Message::Companion(message) => return self.companion_message(message),
             Message::PluginLinkPressed(url) => self.plugin_link(url),
             Message::PluginStatusPressed { plugin, command } => {
-                if let Some(host) = &self.plugin_host {
-                    host.run(plugin, command);
-                }
+                self.run_plugin_command(plugin, command);
             }
             Message::PaletteExecuteSelected => {
                 if let Some(command) = self.palette.selected_command() {
@@ -5677,7 +5686,10 @@ impl OrbitApp {
                     self.browser.apply_event(ev);
                 }
             }
-            Message::BrowserParentWindow(hwnd) => self.native_browser.set_parent_window(hwnd),
+            Message::BrowserParentWindow(hwnd) => {
+                self.plugin_tabs.set_parent(hwnd);
+                self.native_browser.set_parent_window(hwnd);
+            }
             Message::BrowserViewport(viewport) => self.native_browser.set_viewport(viewport),
             Message::BrowserFocusOrbit => self.native_browser.focus_orbit(),
             Message::ActivitySelect(item) => {
@@ -8508,6 +8520,10 @@ impl OrbitApp {
                 self.plugin_sidebars = views.into_iter().map(plugin_sidebar::Panel::new).collect();
                 Task::none()
             }
+            Update::Tabs(tabs) => {
+                self.plugin_tabs.set_catalog(tabs);
+                Task::none()
+            }
             Update::Commands(commands) => {
                 self.palette.set_plugin_commands(commands);
                 Task::none()
@@ -8565,6 +8581,7 @@ impl OrbitApp {
         self.palette.set_companions(0);
         self.plugin_status.clear();
         self.plugin_sidebars.clear();
+        self.plugin_tabs.set_catalog(Vec::new());
         self.companion.clear();
         self.companion_started = false;
         self.companion_watched = false;
@@ -10591,6 +10608,8 @@ impl OrbitApp {
                         .view(self.active_tokens, self.git_mono_font())
                         .map(Message::GitView),
                 }
+            } else if let crate::tabs::TabContent::Plugin(id) = tab.content {
+                self.view_plugin_tab(tab, id)
             } else if let Some(file_id) = tab.file_id() {
                 self.view_file_editor(file_id)
             } else if self.detached.window_for_tab(tab.id).is_some() {
@@ -10827,6 +10846,9 @@ impl OrbitApp {
             (Some(ToolTabKind::Away), _) => Icon::History,
             (None, Some(agent)) => icons::agent_icon(agent),
             (None, None) if tab.file_id().is_some() => Icon::FileCode,
+            (None, None) if matches!(tab.content, crate::tabs::TabContent::Plugin(_)) => {
+                Icon::Orbit
+            }
             (None, None) => Icon::Terminal,
         }
     }
@@ -16409,9 +16431,7 @@ impl OrbitApp {
             }
             Command::OpenSettings => task = self.open_settings(),
             Command::Plugin { plugin, command } => {
-                if let Some(host) = &self.plugin_host {
-                    host.run(plugin, command);
-                }
+                self.run_plugin_command(plugin, command);
             }
             Command::OpenFirstRun => self.open_first_run(),
             Command::OpenWhatsNew => self.open_whats_new(),
@@ -18553,9 +18573,9 @@ impl OrbitApp {
                 let active_tab = manager.tabs().get(active_index)?;
                 let preceding_persisted = manager.tabs()[..active_index]
                     .iter()
-                    .filter(|tab| tab.tool_kind().is_none())
+                    .filter(|tab| tab.is_persisted())
                     .count();
-                Some(if active_tab.tool_kind().is_some() {
+                Some(if !active_tab.is_persisted() {
                     preceding_persisted.saturating_sub(1)
                 } else {
                     preceding_persisted

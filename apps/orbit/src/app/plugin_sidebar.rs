@@ -107,7 +107,7 @@ fn badge<'a>(value: &'a str, tone: Tone, tokens: ThemeTokens) -> Element<'a, Mes
     .into()
 }
 
-fn view_panel(panel: &Panel, tokens: ThemeTokens) -> Element<'_, Message> {
+pub(super) fn view_panel(panel: &Panel, tokens: ThemeTokens) -> Element<'_, Message> {
     let view = &panel.view;
     let mut body = column![column![
         wrapped(&view.title, 13.0)
