@@ -2428,7 +2428,9 @@ impl OrbitApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbit_core::flow::{FlowAgentSummary, FlowAttentionItem, FlowRunSummary, SessionMetrics};
+    use orbit_core::flow::{
+        FlowAgentSummary, FlowAttentionItem, FlowRunStatus, FlowRunSummary, SessionMetrics,
+    };
 
     fn sample_agent(
         id: &str,
