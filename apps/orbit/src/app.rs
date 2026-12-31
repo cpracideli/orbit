@@ -13151,10 +13151,21 @@ impl OrbitApp {
                 ui_text(pending.suspicious.reason(), tokens)
                     .size(13)
                     .color(tokens.text_secondary),
-                text(pending.url.clone())
-                    .size(12)
-                    .font(self.appearance.font_for_style(false, false))
-                    .color(tokens.text_primary),
+                // A long address wraps and scrolls: neither its host nor the buttons may be
+                // pushed out of sight.
+                container(
+                    scrollable(
+                        text(pending.url.clone())
+                            .size(12)
+                            .font(self.appearance.font_for_style(false, false))
+                            .color(tokens.text_primary)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                            .width(Length::Fill),
+                    )
+                    .direction(theme::thin_scroll())
+                    .style(theme::subtle_scrollbar),
+                )
+                .max_height(160.0),
                 horizontal_rule(1).style(theme::subtle_rule),
                 actions,
             ]

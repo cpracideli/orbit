@@ -447,7 +447,7 @@ impl Manifest {
         }
         if let Some(panel) = &c.sidebar {
             self.require(Capability::UiSidebar, "contributes.sidebar")?;
-            if !is_label(&panel.title) {
+            if !is_label(&panel.title) || !sidebar::has_visible_text(&panel.title) {
                 return Err(ManifestError::Contribution("sidebar title".into()));
             }
             sidebar::check_nodes(&panel.nodes, &|id| {
@@ -634,6 +634,12 @@ mod tests {
             .unwrap()
             .push(json!("ui:sidebar"));
         assert!(parse(&manifest).is_ok());
+        manifest["contributes"]["sidebar"]["title"] = json!("\u{200b}");
+        assert!(matches!(
+            parse(&manifest),
+            Err(ManifestError::Contribution(_))
+        ));
+        manifest["contributes"]["sidebar"]["title"] = json!("Buddy");
         manifest["contributes"]["sidebar"]["nodes"][0]["command"] = json!("other.run");
         assert!(matches!(
             parse(&manifest),

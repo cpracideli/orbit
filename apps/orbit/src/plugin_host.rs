@@ -40,7 +40,7 @@ use orbit_plugins::hooks::{HookInput, HookOutcome, HookRun, Origin, Reason, MAX_
 use orbit_plugins::manifest::{Capability, HookPoint, OnFailure, MAX_STATUS_TEXT};
 use orbit_plugins::rpc::{Id, Message, RpcError};
 use orbit_plugins::sidebar::{
-    self, Item, Node, Sidebar, MAX_SIDEBAR_LABEL, MAX_SIDEBAR_UPDATE_BYTES,
+    self, is_hidden, Item, Node, Sidebar, MAX_SIDEBAR_LABEL, MAX_SIDEBAR_UPDATE_BYTES,
 };
 use orbit_plugins::{
     scan, store, EventHub, EventKind, EventName, GrantStatus, GrantStore, Plugin, PluginEvent,
@@ -123,17 +123,24 @@ pub enum SidebarNotice {
 /// Least time between two sidebar updates sent to the UI.
 const SIDEBAR_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Characters a plugin may not put on screen.
-fn is_hidden(c: char) -> bool {
-    (c.is_control() && c != '\n')
-        || matches!(c,
-            '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
-            | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0000}'..='\u{e0fff}')
+/// Drops the language of fenced code blocks. Highlighting runs while the UI parses the markdown,
+/// and a few KiB of hostile code can keep it busy for seconds.
+fn without_code_languages(markdown: &str) -> String {
+    let line = |line: &str| {
+        let body = line.trim_start_matches(|c: char| c.is_ascii_digit() || " -*+>.)".contains(c));
+        let fence = ['`', '~'].into_iter().find_map(|mark| {
+            let info = body.trim_start_matches(mark);
+            let long = body.len() - info.len() >= 3;
+            // With a backtick after it, a run of backticks is inline code.
+            (long && !(mark == '`' && info.contains('`'))).then_some(info.len())
+        });
+        line[..line.len() - fence.unwrap_or(0)].to_string()
+    };
+    markdown
+        .split('\n')
+        .map(line)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The sidebar texts as they may be drawn. Markdown keeps its lines and indentation.
@@ -156,13 +163,16 @@ fn safe_nodes(nodes: &[Node]) -> Vec<Node> {
         .map(|node| match node {
             Node::List { items: list } => Node::List { items: items(list) },
             Node::Tree { items: list } => Node::Tree { items: items(list) },
-            Node::Markdown { text } => Node::Markdown {
-                text: text
+            Node::Markdown { text } => {
+                let visible: String = text
                     .chars()
                     .map(|c| if c == '\t' { ' ' } else { c })
                     .filter(|c| !is_hidden(*c))
-                    .collect(),
-            },
+                    .collect();
+                Node::Markdown {
+                    text: without_code_languages(&visible),
+                }
+            }
             Node::Badge { text, tone } => Node::Badge {
                 text: label(text),
                 tone: *tone,
@@ -185,17 +195,7 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
         .chars()
         .take(512)
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c,
-                    '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
-                    | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-                    | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
-                    | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-                    | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
-                    | '\u{e0000}'..='\u{e0fff}')
-        })
+        .filter(|c| !is_hidden(*c))
         .collect();
     let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max {
@@ -1357,10 +1357,12 @@ impl Worker {
             let known = |command: &str| panel.commands.iter().any(|c| c == command);
             // An invalid update is dropped whole and the last good one stays.
             if let Ok(nodes) = sidebar::parse_update(params, known) {
-                self.panel_crashed.remove(&id);
                 self.panel_nodes.insert(id, nodes);
             }
         }
+        // However it was started again, by a command or by a hook, it is no longer crashed.
+        let running = &self.running;
+        self.panel_crashed.retain(|id| !running.contains_key(id));
         let views: Vec<SidebarView> = self
             .panels
             .iter()
@@ -1522,7 +1524,6 @@ impl Worker {
         }
         match self.supervisor.start(plugin, &grants) {
             Ok(()) => {
-                self.panel_crashed.remove(id);
                 self.running.insert(id.to_string(), plugin.sha256.clone());
             }
             Err(StartError::AlreadyRunning) => {}
@@ -2376,6 +2377,169 @@ for line in sys.stdin:
         worker.recheck();
         worker.publish_sidebars(now + SIDEBAR_INTERVAL * 3);
         assert!(worker.panels_shown.is_empty());
+    }
+
+    /// Installs a plugin whose process updates its sidebar on `a.go` and crashes on `a.die`.
+    fn install_sidebar() -> (TempDir, Worker) {
+        const CODE: &str = "
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m['params']['command'] == 'a.die':
+        sys.exit(3)
+    def show(nodes):
+        print(json.dumps({'jsonrpc': '2.0', 'method': 'sidebar.set', 'params': {'nodes': nodes}}))
+    show([{'type': 'badge', 'text': 'live'}])
+    print(json.dumps({'jsonrpc': '2.0', 'id': m['id'], 'result': None}), flush=True)
+";
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "A", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "process": { "runtime": "python", "entry": "main.py" },
+            "capabilities": ["process:unsandboxed", "commands", "ui:sidebar"],
+            "contributes": {
+                "commands": [{ "id": "a.go", "title": "Go" }, { "id": "a.die", "title": "Die" }],
+                "sidebar": { "title": "T", "nodes": [{ "type": "badge", "text": "idle" }] },
+            },
+        });
+        fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        fs::write(source.path().join("main.py"), CODE).unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &ORBIT).unwrap();
+        store::install(config.path(), source.path(), &inspected, &ORBIT).unwrap();
+        let mut worker = Worker::new(config.path().to_path_buf(), ORBIT);
+        worker.refresh();
+        worker.tick(Instant::now());
+        (config, worker)
+    }
+
+    fn badges(worker: &Worker) -> Vec<&str> {
+        let nodes = worker.panels_shown.iter().flat_map(|panel| &panel.nodes);
+        nodes
+            .map(|node| match node {
+                Node::Badge { text, .. } => text.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crashed_sidebar_goes_back_to_its_content_and_recovers() {
+        let (_config, mut worker) = install_sidebar();
+        assert_eq!(badges(&worker), ["idle"]);
+        assert!(worker.is_idle(), "showing a sidebar starts no process");
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| badges(w) == ["live"]);
+
+        worker.run(ID, "a.die");
+        wait(&mut worker, Worker::is_idle);
+        assert_eq!(badges(&worker), ["idle"]);
+        let notice = |w: &Worker| w.panels_shown[0].notice;
+        assert_eq!(notice(&worker), Some(SidebarNotice::Crashed));
+        assert!(worker.panels_shown[0].runnable);
+
+        worker.run(ID, "a.go");
+        wait(&mut worker, |w| badges(w) == ["live"]);
+        assert_eq!(notice(&worker), None);
+    }
+
+    #[test]
+    fn a_restart_that_sends_no_sidebar_still_clears_the_crash_notice() {
+        let (_config, mut worker) = install_sidebar();
+        worker.run(ID, "a.die");
+        wait(&mut worker, Worker::is_idle);
+        assert_eq!(worker.panels_shown[0].notice, Some(SidebarNotice::Crashed));
+        // Hooks start processes without going through `run`.
+        worker.running.insert(ID.into(), String::new());
+        worker.publish_sidebars(Instant::now());
+        assert_eq!(worker.panels_shown[0].notice, None);
+    }
+
+    #[test]
+    fn a_sidebar_that_crashes_repeatedly_only_shows_the_notice() {
+        let (_config, mut worker) = install_sidebar();
+        for crash in 1..=orbit_plugins::supervisor::MAX_CRASHES {
+            assert_ne!(worker.panels_shown[0].notice, Some(SidebarNotice::Disabled));
+            worker.run(ID, "a.die");
+            wait(&mut worker, Worker::is_idle);
+            assert_eq!(failure(&worker), Some(Failure::Crashed), "crash {crash}");
+            worker.updates.clear();
+        }
+        let disabled = |w: &Worker| {
+            badges(w).is_empty() && w.panels_shown[0].notice == Some(SidebarNotice::Disabled)
+        };
+        assert!(disabled(&worker));
+        // Nothing brings it back: not a command, a late update or another read of the plugins.
+        worker.run(ID, "a.go");
+        assert!(worker.is_idle());
+        let late = json!({ "nodes": [{ "type": "badge", "text": "late" }] });
+        worker.set_sidebar(ID, Some(late));
+        worker.recheck();
+        worker.tick(Instant::now() + SIDEBAR_INTERVAL * 2);
+        assert!(disabled(&worker));
+    }
+
+    #[test]
+    fn a_running_sidebar_leaves_when_revoked_or_tampered_with() {
+        for tamper in [false, true] {
+            let (config, mut worker) = install_sidebar();
+            worker.run(ID, "a.go");
+            wait(&mut worker, |w| badges(w) == ["live"]);
+            if tamper {
+                fs::write(plugin_dir(config.path()).join("main.py"), "print()").unwrap();
+            } else {
+                store::disable(config.path(), ID).unwrap();
+            }
+            worker.recheck();
+            // Even what it sent before it was killed is ignored.
+            let late = json!({ "nodes": [{ "type": "badge", "text": "late" }] });
+            worker.set_sidebar(ID, Some(late));
+            worker.tick(Instant::now() + SIDEBAR_INTERVAL * 2);
+            assert!(worker.panels_shown.is_empty());
+            wait(&mut worker, Worker::is_idle);
+            assert!(worker.panels_shown.is_empty() && worker.panel_sets.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_update_cannot_run_the_command_of_another_plugin() {
+        let (_config, mut worker) = install_sidebar();
+        let button = |command: &str| {
+            json!({ "nodes": [
+                { "type": "tree", "items": [{ "label": "a", "children": [
+                    { "label": "b", "command": command }
+                ] }] }
+            ] })
+        };
+        let now = Instant::now() + SIDEBAR_INTERVAL;
+        worker.set_sidebar(ID, Some(button("other.run")));
+        worker.publish_sidebars(now);
+        assert_eq!(badges(&worker), ["idle"]);
+        worker.set_sidebar(ID, Some(button("a.go")));
+        worker.publish_sidebars(now + SIDEBAR_INTERVAL);
+        assert!(matches!(
+            worker.panels_shown[0].nodes[..],
+            [Node::Tree { .. }]
+        ));
+        // Without an approved sidebar there is nothing to update.
+        worker.set_sidebar("dev.other", Some(button("a.go")));
+        assert!(worker.panel_sets.is_empty());
+    }
+
+    #[test]
+    fn sidebar_markdown_is_never_highlighted() {
+        for (text, safe) in [
+            ("```rust\nlet a;\n```", "```\nlet a;\n```"),
+            ("- a\n  > ~~~~ md x\nb", "- a\n  > ~~~~\nb"),
+            ("\u{200b}`\u{202e}``js", "```"),
+            ("```code``` text", "```code``` text"),
+            ("`a` and ``b``\n~~gone~~", "`a` and ``b``\n~~gone~~"),
+            ("1.\tx\u{2066}\n\n\u{1b}[31mred", "1. x\n\n[31mred"),
+        ] {
+            let nodes = safe_nodes(&[Node::Markdown { text: text.into() }]);
+            assert_eq!(nodes, [Node::Markdown { text: safe.into() }]);
+        }
     }
 
     #[test]

@@ -145,8 +145,26 @@ fn check_items(
     Ok(())
 }
 
+/// Control, bidi and invisible characters, which a plugin may not put on screen. Line breaks
+/// are not among them.
+pub fn is_hidden(c: char) -> bool {
+    (c.is_control() && c != '\n')
+        || matches!(c,
+            '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
+            | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+pub(crate) fn has_visible_text(text: &str) -> bool {
+    text.chars().any(|c| !c.is_whitespace() && !is_hidden(c))
+}
+
 fn check_text(text: &str, max: usize) -> Result<(), &'static str> {
-    if text.trim().is_empty() || text.chars().count() > max || text.chars().any(char::is_control) {
+    if !has_visible_text(text) || text.chars().count() > max || text.chars().any(char::is_control) {
         return Err("invalid text");
     }
     Ok(())
@@ -162,9 +180,11 @@ fn check_markdown(text: &str) -> Result<(), &'static str> {
     {
         return Err("invalid text");
     }
-    // Thousands of nested lists would overflow the stack of whatever draws them.
+    // Thousands of nested lists would overflow the stack of whatever draws them. Hidden
+    // characters are skipped because they are gone by then and must not split a run.
     let deep = text.lines().any(|line| {
         line.chars()
+            .filter(|c| *c == '\t' || !is_hidden(*c))
             .take_while(|c| c.is_ascii_digit() || " \t-*+>.)".contains(*c))
             .count()
             > MAX_MARKDOWN_PREFIX
@@ -215,6 +235,26 @@ mod tests {
             assert!(parse(nodes.clone()).is_err(), "{nodes}");
         }
         assert!(parse_update(json!({ "nodes": [], "title": "x" }), |_| true).is_err());
+    }
+
+    #[test]
+    fn hidden_characters_do_not_get_around_the_checks() {
+        for text in ["\u{200b}", " \u{202e}\u{2066} ", "\u{2800}\u{3164}"] {
+            for nodes in [
+                json!([{ "type": "badge", "text": text }]),
+                json!([{ "type": "button", "label": text, "command": "a.go" }]),
+                json!([{ "type": "list", "items": [{ "label": text }] }]),
+            ] {
+                assert!(parse(nodes.clone()).is_err(), "{nodes}");
+            }
+        }
+        for hidden in ["\u{200b}", "\u{202e}", "\u{feff}", "\u{fe0f}"] {
+            for marker in ["- ", "> ", "1. ", "\t"] {
+                let deep = format!("{hidden}{marker}").repeat(900) + "x";
+                let nodes = json!([{ "type": "markdown", "text": deep }]);
+                assert_eq!(parse(nodes), Err("markdown is nested too deep"));
+            }
+        }
     }
 
     #[test]

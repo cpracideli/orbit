@@ -69,7 +69,7 @@ The process replaces the nodes (not the title) with a notification:
 
 The payload is capped at 32 KiB. Bursts are coalesced to the latest one, at most every 200 ms; an invalid update is dropped whole and the last valid one stays. Opening the panel does not start the process: it starts on the first command, and until then the declared nodes are shown. When the process ends, the declared nodes return; after a crash a notice is shown, and a plugin disabled for crashing repeatedly shows only the notice. Revoked, disabled or changed plugins disappear, and nothing is shown in Safe Mode.
 
-Links in markdown must be `http` or `https` and always ask for confirmation. Images are not loaded.
+Links in markdown must be `http` or `https` and always ask for confirmation. Images are not loaded. Code blocks are shown without syntax highlighting. Control, bidirectional and invisible characters are removed, and a title, label or badge made only of them is refused.
 
 ## Creating a plugin
 

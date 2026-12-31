@@ -7,7 +7,7 @@ use orbit_plugins::sidebar::{Item, Node, Tone};
 
 use super::{Message, OrbitApp};
 use crate::i18n::tr;
-use crate::links::{link_scheme, SuspiciousLink};
+use crate::links::{link_scheme, suspicious_link, SuspiciousLink};
 use crate::plugin_host::{SidebarNotice, SidebarView};
 use crate::theme::{self, ThemeTokens};
 
@@ -44,9 +44,10 @@ impl OrbitApp {
             return;
         }
         self.pending_link_open = Some(super::PendingLinkOpen {
-            url,
             external: true,
-            suspicious: SuspiciousLink::FromPlugin,
+            // A sign of a disguised address says more than where the link came from.
+            suspicious: suspicious_link(&url).unwrap_or(SuspiciousLink::FromPlugin),
+            url,
         });
         self.sync_terminal_focus();
     }
@@ -210,10 +211,161 @@ fn view_markdown(items: &[markdown::Item], tokens: ThemeTokens) -> Element<'_, M
                 background: tokens.bg_surface_alt.into(),
                 border: iced::border::rounded(3),
             },
-            inline_code_padding: Padding::from([1, 4]),
+            // Drawn over the space next to the code, which is about 3 px wide.
+            inline_code_padding: Padding::from(1),
             inline_code_color: tokens.text_primary,
             link_color: tokens.accent,
         },
     )
     .map(|url| Message::PluginLinkPressed(url.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use iced::futures::{FutureExt, StreamExt};
+    use orbit_core::OrbitStorage;
+    use serde_json::json;
+
+    use super::super::ActivityItem;
+    use super::*;
+    use crate::plugin_host::Update;
+    use crate::plugins_settings::Msg as Plugins;
+
+    const ID: &str = "acme.desk";
+
+    fn app(installed: bool) -> (OrbitApp, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        if installed {
+            let source = tempfile::tempdir().unwrap();
+            let manifest = json!({
+                "schemaVersion": 1, "id": ID, "name": "Desk", "version": "1.0.0",
+                "engines": { "orbit": "*", "pluginApi": "1" },
+                "capabilities": ["ui:sidebar"],
+                "contributes": { "sidebar": { "title": "Desk", "nodes": [
+                    { "type": "markdown", "text": "[a](https://example.com) ![b](https://x.test/i.png)" }
+                ] } },
+            });
+            std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+            let orbit = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+            let inspected = orbit_plugins::inspect(source.path(), &orbit).unwrap();
+            orbit_plugins::store::install(dir.path(), source.path(), &inspected, &orbit).unwrap();
+        }
+        let (mut app, _startup) =
+            OrbitApp::with_storage(OrbitStorage::new(dir.path().to_path_buf()));
+        app.startup_restore = crate::startup::StartupRestore::new();
+        (app, dir)
+    }
+
+    fn finish_startup(app: &mut OrbitApp) {
+        app.startup_restore.mark_window_ready();
+        app.startup_restore.mark_agents_ready();
+    }
+
+    /// Passes on what the worker says until `count` sidebars are left.
+    fn drain(
+        app: &mut OrbitApp,
+        updates: &mut iced::futures::channel::mpsc::UnboundedReceiver<Update>,
+        count: usize,
+    ) {
+        let limit = Instant::now() + Duration::from_secs(15);
+        while app.plugin_sidebars.len() != count {
+            assert!(Instant::now() < limit);
+            match updates.next().now_or_never().flatten() {
+                Some(update) => drop(app.plugin_update(update)),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    /// Starts the worker the way the first tick after the startup does.
+    fn load(app: &mut OrbitApp) {
+        app.start_plugin_host();
+        let mut updates = app.plugin_updates.take().unwrap();
+        let _ = app.companion_sync();
+        drain(app, &mut updates, 1);
+        app.plugin_updates = Some(updates);
+    }
+
+    #[test]
+    fn nothing_starts_before_the_startup_ends_or_without_plugins() {
+        let (mut with, _dir) = app(true);
+        let _ = with.companion_sync();
+        assert!(with.plugin_host.is_none(), "still restoring");
+        finish_startup(&mut with);
+        let _ = with.companion_sync();
+        assert!(with.plugin_host.is_some());
+
+        let (mut without, _dir) = app(false);
+        finish_startup(&mut without);
+        let _ = without.companion_sync();
+        assert!(without.plugin_host.is_none() && without.plugin_sidebars.is_empty());
+    }
+
+    #[test]
+    fn safe_mode_takes_the_open_panel_away_and_gives_it_back() {
+        let (mut app, _dir) = app(true);
+        finish_startup(&mut app);
+        load(&mut app);
+        let _ = app.handle_activity_select(ActivityItem::Plugins);
+        assert_eq!(app.shown_activity(), ActivityItem::Plugins);
+        let late = Update::Sidebars(vec![app.plugin_sidebars[0].view.clone()]);
+
+        let _ = app.handle_plugins(Plugins::SafeMode(true));
+        assert!(app.plugin_host.is_none() && app.plugin_sidebars.is_empty());
+        assert_eq!(app.shown_activity(), ActivityItem::Sessions);
+        // What the stopped worker still had to say, and the next ticks, bring nothing back.
+        let _ = app.plugin_update(late);
+        let _ = app.companion_sync();
+        assert!(app.plugin_host.is_none() && app.plugin_sidebars.is_empty());
+
+        app.config.plugins.enabled = true;
+        load(&mut app);
+        assert_eq!(app.shown_activity(), ActivityItem::Plugins);
+    }
+
+    #[test]
+    fn a_revoked_sidebar_closes_its_panel() {
+        let (mut app, dir) = app(true);
+        finish_startup(&mut app);
+        load(&mut app);
+        let _ = app.handle_activity_select(ActivityItem::Plugins);
+        orbit_plugins::store::disable(dir.path(), ID).unwrap();
+        app.plugin_host.as_ref().unwrap().refresh();
+        let mut updates = app.plugin_updates.take().unwrap();
+        drain(&mut app, &mut updates, 0);
+        assert_eq!(app.shown_activity(), ActivityItem::Sessions);
+    }
+
+    #[test]
+    fn a_plugin_link_is_web_only_and_always_confirmed() {
+        let (mut app, _dir) = app(false);
+        for url in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            " javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,x",
+            "vscode://file/x",
+            "mailto:a@example.com",
+            "//example.com",
+            "example.com",
+            "",
+        ] {
+            let _ = app.update(Message::PluginLinkPressed(url.into()));
+            assert!(app.pending_link_open.is_none(), "{url}");
+        }
+        for (url, reason) in [
+            ("https://example.com/", SuspiciousLink::FromPlugin),
+            ("http://localhost:3000/", SuspiciousLink::FromPlugin),
+            // The specific warning is not hidden by the generic one.
+            ("https://github.com@evil.test/", SuspiciousLink::Userinfo),
+            ("https://xn--gthub-cta.com/", SuspiciousLink::StrangeHost),
+        ] {
+            let _ = app.update(Message::PluginLinkPressed(url.into()));
+            let pending = app.pending_link_open.take().unwrap();
+            assert_eq!((pending.url.as_str(), pending.suspicious), (url, reason));
+        }
+    }
 }

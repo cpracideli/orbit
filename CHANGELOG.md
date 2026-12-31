@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Plugin sidebars**: an approved plugin with `ui:sidebar` can declare a native panel of lists, trees, markdown, badges and buttons, and its process can update it. A **Plugins** button shows on the activity rail only while there is one. See [docs/PLUGINS.md](docs/PLUGINS.md#sidebar).
+
 ## [0.126.0] - 2026-12-30
 
 ### Added
 
-- **Plugin sidebars**: an approved plugin with `ui:sidebar` can declare a native panel of lists, trees, markdown, badges and buttons, and its process can update it. A **Plugins** button shows on the activity rail only while there is one. See [docs/PLUGINS.md](docs/PLUGINS.md#sidebar).
 - **Native companions**: approved `sprite` and `svg` companions now appear in Orbit, docked in the bottom-right corner or floating inside the window. They follow your agents, and a click opens the session that needs you. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
 - **A finished Flow goes back to your branch**: when every step of a run ends well, Orbit joins their commits and puts them in the branch that was checked out when the run started, then removes the `orbit/` worktrees and branches of the run. Conflicts are found in a temporary worktree and your checkout only ever receives a fast-forward, so uncommitted changes are never overwritten. When the branch cannot be updated (the same lines or files changed, uncommitted changes in the way, no branch at the start), nothing in it changes: the joined work stays in `orbit/flow-<run>` and Flow says why, lists the files and offers to try again. If you switched to another branch meanwhile, the one you are on is not touched. Runs with a step that failed, was stopped or needs you are not merged. Neither are runs whose last review still asks for changes, until you press **Merge into**. See [docs/WORKTREES.md](docs/WORKTREES.md#where-the-work-of-a-flow-goes).
 
