@@ -96,7 +96,8 @@ function lottiePlayer(data, host) {
   for (const layer of [...data.layers].reverse()) {
     // A parent passes on its transform, never its opacity.
     const chain = [layer];
-    while (chain[0].parent) chain.unshift(layers.get(chain[0].parent));
+    // A missing parent or a cycle ends the chain.
+    for (let p = layers.get(layer.parent); p && !chain.includes(p); p = layers.get(p.parent)) chain.unshift(p);
     const node = make("g", svg);
     updates.push((frame) => {
       node.setAttribute("transform", chain.map((l) => matrix(l.ks, frame)).join(" "));

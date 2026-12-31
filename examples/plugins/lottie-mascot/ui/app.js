@@ -8,6 +8,7 @@ const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
 let segment = segments.get("idle");
 let playing = !reduced.matches;
 let elapsed = 0;
+let once = false; // Celebrate while paused plays once, then pauses again.
 let last = null;
 let request = 0;
 
@@ -17,6 +18,13 @@ function tick(now) {
   if (segment.cm !== "idle" && elapsed >= segment.dr) {
     segment = segments.get("idle");
     elapsed = 0;
+    if (once) {
+      once = false;
+      playing = false;
+      player.draw(segment.tm);
+      update();
+      return;
+    }
   }
   player.draw(segment.tm + (elapsed % segment.dr));
   request = requestAnimationFrame(tick);
@@ -32,16 +40,19 @@ function update() {
 
 toggle.addEventListener("click", () => {
   playing = !playing;
+  once = false;
   update();
 });
 document.getElementById("celebrate").addEventListener("click", () => {
   segment = segments.get("celebrate");
   elapsed = 0;
+  once ||= !playing;
   playing = true;
   update();
 });
 reduced.addEventListener("change", () => {
   playing = !reduced.matches;
+  once = false;
   update();
 });
 document.addEventListener("visibilitychange", update);
