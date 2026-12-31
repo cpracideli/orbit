@@ -12,7 +12,7 @@ try {
   await shot("first"); if (await p.locator('.tab-bar [data-screen="home"]').count()) await tap('.tab-bar [data-screen="home"]'); await shot("home");
   if (await p.locator('[data-view="projects"]').count()) await tap('[data-view="projects"]', 400); await tap('.project-row:has-text("reports-api")', 900); await shot("project"); await tap(".session-row", 1500); await shot("session");
   const box = p.locator("#terminal-input"); await box.fill("Go ahead. Include a test."); await tap(".send-button", 200); await until(/Working|edited/, 9000); await wait(900);
-  start("celular-permissao"); await until(/Allow/); await wait(2600); await shot("ask"); await p.locator('button:has-text("Allow")').first().tap(); await until(/export is in place/); await wait(3200); await cut(); await shot("answer");
+  start("celular-permissao"); await until(/Allow/); await wait(1800); await shot("ask"); await p.locator('button:has-text("Allow")').first().tap(); await until(/export is in place/); await wait(2400); await cut(); await shot("answer");
   await wait(500); start("celular-conversa"); await wait(1500); await box.tap(); await box.pressSequentially("Now add a line about it to the README.", { delay: 45 }); await wait(500); await p.locator(".send-button").first().tap(); await until(/README now/); await wait(2400); await cut(); await shot("end");
   await p.goto("http://localhost:8787/"); await wait(2500); await shot("flowhome");
 } catch (e) { console.log("ERR", e.message.slice(0, 500)); await shot("err"); console.log((await text()).slice(0, 800)); }
