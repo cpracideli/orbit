@@ -1030,7 +1030,8 @@ impl OrbitApp {
             .id(list_id())
             .anchor_bottom()
             .on_scroll(|view| {
-                let (top, end) = (view.absolute_offset().y, view.absolute_offset_reversed().y);
+                // The list is anchored at the end, so the plain offset counts from there.
+                let (end, top) = (view.absolute_offset().y, view.absolute_offset_reversed().y);
                 Message::Flow(Msg::Scrolled(top, end))
             })
             .width(Length::Fill)
