@@ -756,6 +756,20 @@ impl OrbitApp {
     /// After the live run moved on: its summary, its patch, and the same place on screen for who
     /// is reading an older run.
     pub(super) fn flow_run_moved(&mut self) -> Task<Message> {
+        let changed = self.note_live_shape();
+        if changed {
+            self.sync_flow_stream();
+        }
+        let diff = self.load_step_diff();
+        let (top, end) = self.flow_stream.scroll;
+        if changed && end > 1.0 {
+            return Task::batch([keep(Hold::Top(top)), diff]);
+        }
+        diff
+    }
+
+    /// Whether the end of the conversation may have changed height since the last call.
+    fn note_live_shape(&mut self) -> bool {
         let orch = &self.orchestrator;
         let shape = LiveShape {
             steps: orch.runs.len() + orch.advisor_calls.len(),
@@ -767,15 +781,7 @@ impl OrbitApp {
         };
         let changed = self.flow_stream.live_shape != shape;
         self.flow_stream.live_shape = shape;
-        if changed {
-            self.sync_flow_stream();
-        }
-        let diff = self.load_step_diff();
-        let (top, end) = self.flow_stream.scroll;
-        if changed && end > 1.0 {
-            return Task::batch([keep(Hold::Top(top)), diff]);
-        }
-        diff
+        changed
     }
 
     /// Reads the patch of the step in the inspector, once its commit exists.

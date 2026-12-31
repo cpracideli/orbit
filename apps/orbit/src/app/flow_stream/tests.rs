@@ -319,3 +319,44 @@ fn the_jump_names_where_it_goes() {
     let _ = app.handle_flow_stream(Msg::Search("task 1".into()));
     assert_eq!(app.flow_jump_name(), from_english("Jump to last match"));
 }
+
+#[test]
+fn the_jump_does_not_promise_an_active_run_the_filter_hides() {
+    let mut app = with_runs(3);
+    app.orchestrator.phase = Phase::Running;
+    app.orchestrator.task = "Rename the module".into();
+    assert_eq!(app.flow_jump_name(), from_english("Jump to active run"));
+
+    let _ = app.handle_flow_stream(Msg::Search("task 1".into()));
+    assert!(!app.live_shown());
+    assert_eq!(app.flow_jump_name(), from_english("Jump to last match"));
+
+    // The search finds the active run too.
+    let _ = app.handle_flow_stream(Msg::Search("rename".into()));
+    assert_eq!(app.flow_jump_name(), from_english("Jump to active run"));
+
+    // A run that is still going did not fail.
+    let _ = app.handle_flow_stream(Msg::Search(String::new()));
+    let _ = app.handle_flow_stream(Msg::FailedOnly(true));
+    assert_eq!(app.flow_jump_name(), from_english("Jump to last match"));
+}
+
+#[test]
+fn the_queue_and_the_merge_row_count_as_a_change_of_height() {
+    let mut app = with_runs(3);
+    let _ = app.note_live_shape();
+    assert!(!app.note_live_shape());
+
+    let target = app.active_run_target();
+    app.orchestrator.enqueue("next request", target);
+    assert!(app.note_live_shape());
+    assert!(!app.note_live_shape());
+
+    app.orchestrator.convergence = Some(ConvergenceStatus::Converged {
+        branch: "main".into(),
+        commit: "abc".into(),
+        files: 2,
+    });
+    assert!(app.note_live_shape());
+    assert!(!app.note_live_shape());
+}
