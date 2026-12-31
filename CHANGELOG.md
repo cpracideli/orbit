@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.133.0] - 2026-12-31
 
+### Changed
+
+- The Flow tab is one continuous conversation with every run, oldest to newest and grouped by day. Past runs are collapsed (status, cost, time, steps, summary and files), "Show graph" opens their graph and timeline in place, and a step of any run opens in the Inspector. The history can be searched, filtered to failed runs, expanded or collapsed at once, and is loaded in pages. Values that older runs did not record are left out.
+
+### Fixed
+
+- Plugin gallery errors are clearer: a missing index (HTTP 404) says where it was looked for and what to do, `orbit plugin install gallery:` without an id shows the usage, and an invalid index no longer echoes long text or control characters back.
+
 ## [0.132.0] - 2026-12-31
 
 ### Added
@@ -20,12 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The Flow tab is one continuous conversation with every run, oldest to newest and grouped by day. Past runs are collapsed (status, cost, time, steps, summary and files), "Show graph" opens their graph and timeline in place, and a step of any run opens in the Inspector. The history can be searched, filtered to failed runs, expanded or collapsed at once, and is loaded in pages. Values that older runs did not record are left out.
 - **Vault notes always open already formatted and ready to write in**, with no other click, also when they are opened from the explorer, the Command Palette, a search or a link in the terminal. These used to open as plain text in the code editor, which is still one click away in **Open the file in the editor**, in the note header.
-
-### Fixed
-
-- Plugin gallery errors are clearer: a missing index (HTTP 404) says where it was looked for and what to do, `orbit plugin install gallery:` without an id shows the usage, and an invalid index no longer echoes long text or control characters back.
 
 ## [0.131.0] - 2026-12-31
 
