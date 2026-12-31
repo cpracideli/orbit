@@ -236,7 +236,7 @@ fn the_inspector_does_not_move_the_conversation_in_the_tree() {
         tree.children.iter().for_each(|child| shape(child, tags));
     }
     let conversation = |app: &OrbitApp| {
-        let tree = Tree::new(&app.view_flow_tab());
+        let tree = Tree::new(app.view_flow_tab());
         let mut tags = Vec::new();
         // Tab, row beside the inspector, column of the conversation, list above the composer.
         shape(&tree.children[0].children[0].children[2], &mut tags);
