@@ -11,12 +11,13 @@ and hooks, and `window.orbit`. It is not published to any registry.
 disagree. Real messages are checked in both directions: the manifest, the
 process protocol, the hooks and the messages of a tab
 (`crates/orbit-plugins/tests/sdk.rs`, and `*_match_the_sdk_schema` in
-`apps/orbit`). Two things are not checked:
+`apps/orbit`). Not checked:
 
 - the argument and return types of the functions in `OrbitApi`; only its member
   names are compared with the script Orbit injects;
-- a new optional field that Orbit reads from `statusBar.set`, because Orbit
-  ignores the fields it does not know there.
+- a new optional parameter that Orbit starts to accept in a storage, event,
+  `sidebar.set`, `statusBar.set` or tab message and the schema does not list;
+- a new method that Orbit sends to a process from outside `plugin_host.rs`.
 
 After changing the schema, regenerate the types with:
 
