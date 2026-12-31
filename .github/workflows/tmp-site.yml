@@ -27,6 +27,6 @@ jobs:
           mkdir exe; gh release download v0.132.0 -R cpracideli/orbit -p orbit-linux-x86_64 -O exe/orbit; chmod +x exe/orbit
           cd lab; S=${{ matrix.scene }}; read W H Z < <(python3 -c "import runpy,re;t=open('$S.py').read();print(re.search(r'#\s*TELA (\d+) (\d+) ([\d.]+)',t).expand(r'\1 \2 \3'))")
           export ORBIT_EXE=$PWD/../exe/orbit LAB_OUT=/tmp/out W H Z WINIT_X11_SCALE_FACTOR=$Z
-          timeout -k 3 600 xvfb-run -a -s "-screen 0 ${W}x${H}x24" python3 $S.py 2>&1 | tail -c 20000 || true
+          timeout -k 3 200 xvfb-run -a -s "-screen 0 ${W}x${H}x24" python3 $S.py 2>&1 | tail -c 20000 || true
           cd /tmp/out; tail -5 orbit.log
           for f in *.png *.mp4; do [ -f "$f" ] || continue; echo "@@BEGIN $S-$f"; base64 -w 3000 "$f"; echo "@@END"; done
