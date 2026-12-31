@@ -11,11 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Repository statistics** (*Git area > Statistics*): commits over time with a line per person, everyone who contributed, the share of each one, and commits by weekday and by hour, for the period you pick and for every branch or the current one. Signatures of the same person are counted together. See [docs/REPO-STATISTICS.md](docs/REPO-STATISTICS.md).
 
+## [0.131.0] - 2026-12-31
+
+### Added
+
+- **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
+  - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
+  - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
+  - On both: create a pull request on GitHub, Azure DevOps, GitLab or Bitbucket, a branch or a tag, and copy the name.
+  - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
+- **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
+- Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
+
 ## [0.130.0] - 2026-12-31
 
 ### Added
 
-- Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
 - `orbit plugin update [<id>] [--check]`: finds newer GitHub releases of installed plugins and installs them after you review them, with new permissions listed. Nothing is updated automatically, and the installed version stays if you refuse or anything fails. Plugins installed from GitHub with an earlier Orbit must be installed again once. See [docs/PLUGINS.md](docs/PLUGINS.md#updates).
 - Plugin SDK for TypeScript (`sdk/plugin-sdk`, not published) and four example plugins in `examples/plugins`: prompt enricher, tool guard, custom tab and sprite companion. See [docs/PLUGINS.md](docs/PLUGINS.md#examples-and-typescript-types).
 
@@ -45,12 +56,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Native companions**: approved `sprite` and `svg` companions now appear in Orbit, docked in the bottom-right corner or floating inside the window. They follow your agents, and a click opens the session that needs you. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
 - **A finished Flow goes back to your branch**: when every step of a run ends well, Orbit joins their commits and puts them in the branch that was checked out when the run started, then removes the `orbit/` worktrees and branches of the run. Conflicts are found in a temporary worktree and your checkout only ever receives a fast-forward, so uncommitted changes are never overwritten. When the branch cannot be updated (the same lines or files changed, uncommitted changes in the way, no branch at the start), nothing in it changes: the joined work stays in `orbit/flow-<run>` and Flow says why, lists the files and offers to try again. If you switched to another branch meanwhile, the one you are on is not touched. Runs with a step that failed, was stopped or needs you are not merged. Neither are runs whose last review still asks for changes, until you press **Merge into**. See [docs/WORKTREES.md](docs/WORKTREES.md#where-the-work-of-a-flow-goes).
-- **Branch menu in the Git area**: right-click a branch in the sidebar, or its label in the history, to act on it.
-  - On another branch: check out, pull it into the current one, merge, rebase, rebase interactively, push, rename and delete.
-  - On the current branch: fast-forward, pull, push, choose what it tracks and rename.
-  - On both: create a pull request on GitHub, Azure DevOps, GitLab or Bitbucket, a branch or a tag, and copy the name.
-  - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
-- **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
 
 ### Changed
 
