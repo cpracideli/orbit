@@ -476,6 +476,16 @@ mod tests {
     }
 
     #[test]
+    fn a_webview_that_failed_keeps_its_error_while_the_plugin_is_unchanged() {
+        let (mut app, id, _dir) = app();
+        app.plugin_tabs.open.get_mut(&id).unwrap().error = Some("failed".into());
+        app.sync_plugin_views();
+        app.sync_plugin_views();
+        assert_eq!(app.plugin_tabs.open[&id].error.as_deref(), Some("failed"));
+        assert!(!app.plugin_tabs.host.contains(id));
+    }
+
+    #[test]
     fn a_view_is_never_shown_over_a_dialog() {
         let (mut app, id, _dir) = app();
         app.palette.open();
