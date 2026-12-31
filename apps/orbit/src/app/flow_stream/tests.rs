@@ -1,1 +1,219 @@
+use super::*;
+use serde_json::json;
 
+fn app() -> OrbitApp {
+    let dir = std::env::temp_dir().join(format!("orbit-flow-stream-{}", uuid::Uuid::new_v4()));
+    let mut app = OrbitApp::with_storage(OrbitStorage::new(dir)).0;
+    app.orchestrator.history.clear();
+    app
+}
+
+/// A run as an older version saved it: no mode, no usage.
+fn run(id: &str, task: &str, state: &str) -> OrchestratorRunRecord {
+    serde_json::from_value(json!({
+        "id": id,
+        "task": task,
+        "provider": "claude",
+        "started_at": "2026-12-30T10:00:00Z",
+        "finished_at": "2026-12-30T10:02:05Z",
+        "summary": format!("Summary of {id}"),
+        "subtasks": [
+            step("a", "Write the parser", state, "src/parser.rs", 10, 2),
+            step("b", "Test the parser", "done", "tests/parser.rs", 5, 0),
+        ],
+    }))
+    .unwrap()
+}
+
+fn step(id: &str, title: &str, state: &str, file: &str, add: u32, del: u32) -> serde_json::Value {
+    json!({
+        "id": id,
+        "title": title,
+        "tier": "medium",
+        "model": "claude-sonnet-5",
+        "state": state,
+        "outcome": {
+            "summary": "",
+            "files": [{ "path": file, "additions": add, "deletions": del }],
+        },
+    })
+}
+
+fn with_runs(count: usize) -> OrbitApp {
+    let mut app = app();
+    // Newest first, as in the storage.
+    app.orchestrator.history = (0..count)
+        .map(|n| {
+            let state = if n % 2 == 1 { "failed" } else { "done" };
+            run(&format!("r{n}"), &format!("Task {n}"), state)
+        })
+        .collect();
+    app.sync_flow_stream();
+    app
+}
+
+fn shown(app: &OrbitApp) -> Vec<&str> {
+    app.flow_matches().map(|r| r.id.as_str()).collect()
+}
+
+#[test]
+fn search_reads_the_request_steps_files_and_summary() {
+    let rec = run("r1", "Fix the Login page", "done");
+    for query in ["login", "write the", "src/parser", "summary of r1"] {
+        assert!(mentions(&rec, query), "{query}");
+    }
+    assert!(!mentions(&rec, "billing"));
+}
+
+#[test]
+fn the_filter_keeps_only_failed_runs() {
+    let mut app = with_runs(4);
+    let _ = app.handle_flow_stream(Msg::FailedOnly(true));
+    assert_eq!(shown(&app), ["r1", "r3"]);
+    let _ = app.handle_flow_stream(Msg::Search(" TASK 3 ".into()));
+    assert_eq!(shown(&app), ["r3"]);
+    let _ = app.handle_flow_stream(Msg::FailedOnly(false));
+    let _ = app.handle_flow_stream(Msg::Search(String::new()));
+    assert_eq!(shown(&app).len(), 4);
+}
+
+#[test]
+fn what_a_run_did_not_record_is_left_out() {
+    let mut rec = run("r1", "Task", "done");
+    assert_eq!(rec.known_mode(), None);
+    let text = facts(&rec, stored_duration(&rec));
+    assert!(text.starts_with("2/2 "), "{text}");
+    assert!(!text.contains('$'), "{text}");
+    assert!(stored_duration(&rec).is_some());
+
+    rec.finished_at = None;
+    assert_eq!(stored_duration(&rec), None);
+    rec.usage = serde_json::from_value(json!({ "cost_usd": 0.42 })).unwrap();
+    assert!(facts(&rec, None).contains("0.42"));
+}
+
+#[test]
+fn files_add_up_over_the_steps_that_finished() {
+    let mut rec = run("r1", "Task", "done");
+    let shared = rec.subtasks[0].outcome.clone();
+    rec.subtasks[1].outcome = shared;
+    let files = changed_files(&rec);
+    assert_eq!(files.len(), 1);
+    assert_eq!((files[0].additions, files[0].deletions), (20, 4));
+    assert_eq!(files[0].step, "b");
+
+    let failed = run("r2", "Task", "failed");
+    let paths: Vec<_> = changed_files(&failed).into_iter().map(|f| f.path).collect();
+    assert_eq!(paths, ["tests/parser.rs"]);
+}
+
+#[test]
+fn the_ending_tells_where_the_work_went() {
+    let t = app().active_tokens;
+    let mut rec = run("r1", "Task", "done");
+    assert_eq!(ending(&rec, &t).0, SubtaskState::Done);
+    let done = ending(&rec, &t).2;
+
+    rec.convergence = Some(ConvergenceStatus::Converged {
+        branch: "main".into(),
+        commit: "abc".into(),
+        files: 2,
+    });
+    assert!(ending(&rec, &t).2.contains("main"));
+    assert_ne!(ending(&rec, &t).2, done);
+
+    rec.convergence = Some(ConvergenceStatus::NeedsAttention {
+        branch: Some("main".into()),
+        kept_branch: Some("orbit/kept".into()),
+        reason: "conflict".into(),
+        files: Vec::new(),
+    });
+    assert_eq!(ending(&rec, &t).0, SubtaskState::Attention);
+    let note = kept_note(rec.convergence.as_ref().unwrap()).unwrap();
+    assert!(note.contains("orbit/kept") && note.contains("conflict"));
+
+    rec.stopped = true;
+    assert_eq!(ending(&rec, &t).0, SubtaskState::Skipped);
+    assert_eq!(
+        ending(&run("r2", "T", "failed"), &t).0,
+        SubtaskState::Failed
+    );
+}
+
+#[test]
+fn days_are_named_from_today() {
+    let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+    assert_eq!(day_label(day(31), day(31)), from_english("Today"));
+    assert_eq!(day_label(day(30), day(31)), from_english("Yesterday"));
+    assert_eq!(day_label(day(29), day(31)), "2026-12-29");
+}
+
+#[test]
+fn the_offset_counts_from_the_end() {
+    assert_eq!(offset_from_end(1000.0, 400.0, 0.0), 600.0);
+    assert_eq!(offset_from_end(1000.0, 400.0, 600.0), 0.0);
+    // The content got shorter than the place to keep, or fits whole.
+    assert_eq!(offset_from_end(1000.0, 400.0, 900.0), 0.0);
+    assert_eq!(offset_from_end(300.0, 400.0, 50.0), 0.0);
+}
+
+#[test]
+fn graphs_are_built_only_for_open_runs() {
+    let mut app = with_runs(30);
+    assert!(app.flow_stream.past.is_empty());
+    assert_eq!(app.flow_stream.summaries.len(), PAGE);
+
+    let _ = app.handle_flow_stream(Msg::ToggleAt("r2".into(), 0.0));
+    assert_eq!(app.flow_stream.past.len(), 1);
+    let _ = app.handle_flow_stream(Msg::ToggleAt("r2".into(), 0.0));
+    assert!(app.flow_stream.past.is_empty());
+
+    // Every run on the page, not every run on record.
+    let _ = app.handle_flow_stream(Msg::ExpandAll(true));
+    assert_eq!(app.flow_stream.past.len(), PAGE);
+    let _ = app.handle_flow_stream(Msg::ExpandAll(false));
+    assert!(app.flow_stream.past.is_empty());
+
+    let _ = app.handle_flow_stream(Msg::Earlier);
+    assert_eq!(app.flow_stream.summaries.len(), 30);
+}
+
+#[test]
+fn a_past_step_opens_in_the_inspector_without_touching_the_live_run() {
+    let mut app = with_runs(3);
+    let _ = app.handle_flow_stream(Msg::Select("r1".into(), "a".into()));
+    let (id, state) = app.flow_stream.past_step().expect("a past step");
+    assert_eq!((id, state.selected.as_deref()), ("r1", Some("a")));
+    assert!(state.is_viewing());
+    assert_eq!(app.orchestrator.selected, None);
+    assert_eq!(app.orchestrator.phase, Phase::Idle);
+    assert!(!app.orchestrator.is_viewing());
+    assert!(app.flow_stream.drawer_open);
+
+    // Another run takes its place and the first one is dropped.
+    let _ = app.handle_flow_stream(Msg::Select("r2".into(), "b".into()));
+    assert_eq!(app.flow_stream.past.len(), 1);
+}
+
+#[test]
+fn opening_an_old_run_loads_its_page_and_clears_the_search() {
+    let mut app = with_runs(50);
+    let _ = app.handle_flow_stream(Msg::Search("nothing like it".into()));
+    let _ = app.open_flow_run("r45");
+    assert!(app.flow_stream.query.is_empty());
+    assert_eq!(app.flow_page(), 3 * PAGE);
+    assert!(app.flow_stream.open.contains("r45"));
+    let _ = app.open_flow_run("gone");
+    assert!(!app.flow_stream.open.contains("gone"));
+}
+
+#[test]
+fn the_screen_is_drawn_wide_and_narrow() {
+    let mut app = with_runs(3);
+    app.window_size = iced::Size::new(1280.0, 800.0);
+    let _ = app.handle_flow_stream(Msg::ExpandAll(true));
+    let _ = app.view_flow_tab();
+    app.window_size = iced::Size::new(840.0, 520.0);
+    let _ = app.handle_flow_stream(Msg::Select("r0".into(), "a".into()));
+    let _ = app.view_flow_tab();
+}
