@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.126.0] - 2026-12-30
+
 ### Added
 
 - **Native companions**: approved `sprite` and `svg` companions now appear in Orbit, docked in the bottom-right corner or floating inside the window. They follow your agents, and a click opens the session that needs you. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
