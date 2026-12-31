@@ -229,6 +229,33 @@ fn opening_an_old_run_loads_its_page_and_clears_the_search() {
 }
 
 #[test]
+fn the_inspector_does_not_move_the_conversation_in_the_tree() {
+    use iced::advanced::widget::{tree::Tag, Tree};
+    fn shape(tree: &Tree, tags: &mut Vec<Tag>) {
+        tags.push(tree.tag);
+        tree.children.iter().for_each(|child| shape(child, tags));
+    }
+    let conversation = |app: &OrbitApp| {
+        let tree = Tree::new(&app.view_flow_tab());
+        let mut tags = Vec::new();
+        // Tab, row beside the inspector, column of the conversation, list above the composer.
+        shape(&tree.children[0].children[0].children[2], &mut tags);
+        tags.truncate(4);
+        tags
+    };
+    let mut app = with_runs(3);
+    app.window_size = iced::Size::new(840.0, 520.0);
+    let closed = conversation(&app);
+    assert!(closed.iter().any(|tag| *tag != Tag::stateless()));
+    let _ = app.handle_flow_stream(Msg::ToggleInspector);
+    assert!(app.flow_stream.drawer_open);
+    assert!(conversation(&app) == closed);
+    app.window_size = iced::Size::new(1600.0, 960.0);
+    assert!(app.flow_inspector_fits());
+    assert!(conversation(&app) == closed);
+}
+
+#[test]
 fn the_screen_is_drawn_wide_and_narrow() {
     let mut app = with_runs(3);
     app.window_size = iced::Size::new(1280.0, 800.0);

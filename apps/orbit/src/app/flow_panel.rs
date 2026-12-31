@@ -320,33 +320,32 @@ impl OrbitApp {
         let now = Instant::now();
         let pane = self.side_layout().main;
 
-        if let Some(side) = self.flow_inspector_width(pane) {
-            return row![
-                self.view_flow_main(&flow, pane - side - 1.0, now),
-                vertical_rule(1).style(theme::hairline_rule),
-                self.view_flow_inspector(&flow, side, now),
-            ]
+        // The conversation has the same place in the tree with the inspector docked, over it or
+        // closed: a widget that moves there starts again, and would lose its scroll.
+        let docked = self.flow_inspector_width(pane);
+        let width = docked.map_or(pane, |side| pane - side - 1.0);
+        let mut beside = row![self.view_flow_main(&flow, width, now)]
             .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+            .height(Length::Fill);
+        if let Some(side) = docked {
+            beside = beside
+                .push(vertical_rule(1).style(theme::hairline_rule))
+                .push(self.view_flow_inspector(&flow, side, now));
         }
-        let main = self.view_flow_main(&flow, pane, now);
-        if self.flow_inspector_fits() || !self.flow_stream.drawer_open {
-            return main;
+        let mut layers = stack![beside].width(Length::Fill).height(Length::Fill);
+        if !self.flow_inspector_fits() && self.flow_stream.drawer_open {
+            let drawer = opaque(
+                container(row![
+                    vertical_rule(1).style(theme::hairline_rule),
+                    self.view_flow_inspector(&flow, INSPECTOR_WIDTH, now),
+                ])
+                .width(Length::Shrink)
+                .height(Length::Fill)
+                .style(theme::flow_drawer),
+            );
+            layers = layers.push(row![horizontal_space(), drawer].height(Length::Fill));
         }
-        let drawer = opaque(
-            container(row![
-                vertical_rule(1).style(theme::hairline_rule),
-                self.view_flow_inspector(&flow, INSPECTOR_WIDTH, now),
-            ])
-            .width(Length::Shrink)
-            .height(Length::Fill)
-            .style(theme::flow_drawer),
-        );
-        stack![main, row![horizontal_space(), drawer].height(Length::Fill)]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        layers.into()
     }
 
     fn view_flow_main(&self, flow: &FlowView, width: f32, now: Instant) -> Element<'_, Message> {
