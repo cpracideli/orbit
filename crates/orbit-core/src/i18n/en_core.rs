@@ -288,6 +288,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("HEAD destacado em {commit}", "Detached HEAD at {commit}"),
     ("HEAD destacado", "Detached HEAD"),
     ("Revisar e juntar o resultado", "Review and join the result"),
+    ("{err}. Suas alterações estão no stash: aplique-o quando terminar.", "{err}. Your changes are in the stash: apply it when you finish."),
+    ("Feito, mas as alterações guardadas conflitam com o que chegou. Elas continuam no stash; resolva os arquivos em Alterações locais.", "Done, but the stashed changes conflict with what came in. They are still in the stash; resolve the files in Local changes."),
     ("Informe o endereço do repositório.", "Enter the address of the repository."),
     ("Não reconheci este endereço. Cole o endereço HTTPS ou SSH do repositório.", "This address was not recognized. Paste the HTTPS or SSH address of the repository."),
     ("Este tipo de endereço executa um programa, então o Orbit não o usa. Cole o endereço HTTPS ou SSH.", "This kind of address runs a program, so Orbit does not use it. Paste the HTTPS or SSH address."),

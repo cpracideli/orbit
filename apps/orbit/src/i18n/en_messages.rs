@@ -62,6 +62,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Falha ao abrir {url}: {err}", "Failed to open {url}: {err}"),
     ("Janela principal ainda não está pronta", "Main window is not ready yet"),
     ("WebView2 indisponível ({err})", "WebView2 unavailable ({err})"),
+    ("WebView indisponível ({err})", "WebView unavailable ({err})"),
     ("Falha ao recarregar: {err}", "Failed to reload: {err}"),
     ("Janela do navegador ainda não está aberta", "Browser window is not open yet"),
     ("Falha ao recarregar navegador integrado", "Failed to reload the built-in browser"),

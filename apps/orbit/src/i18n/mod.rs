@@ -31,6 +31,7 @@ mod en_editor;
 mod en_env;
 mod en_flow;
 mod en_git;
+mod en_git_branch;
 mod en_git_stats;
 mod en_git_view;
 mod en_hidden_projects;
@@ -67,6 +68,7 @@ const ENGLISH_CATALOGS: &[&[(&str, &str)]] = &[
     en_editor::ENTRIES,
     en_notices::ENTRIES,
     en_git::ENTRIES,
+    en_git_branch::ENTRIES,
     en_git_stats::ENTRIES,
     en_git_view::ENTRIES,
     en_messages::ENTRIES,

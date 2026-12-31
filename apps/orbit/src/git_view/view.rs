@@ -16,6 +16,7 @@ use iced::{
 use orbit_core::git::{
     ChangeKind, DiffLine, DiffLineKind, DiffSide, FileDiff, GitError, RepoStatus,
 };
+use orbit_core::git_branch;
 use orbit_core::git_files;
 use orbit_core::git_history::{
     self, BranchRef, HunkAction, InProgress, RefKind, RefLabel, ResetMode,
@@ -29,8 +30,9 @@ use super::syntax::LineSpans;
 
 use super::{
     commit_list_id, dialog_input_id, summary_input_id, ChangeSel, Confirm, DetailTab, Dialog,
-    DiffLayout, FileTab, GitView, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
+    DiffLayout, FileTab, GitView, MenuMsg, Mode, Msg, Op, Section, SideItem, ROW_HEIGHT,
 };
+use crate::context_area::context_area;
 use crate::diff_comments::OnDiff;
 use crate::i18n::{language, tr, trf, Language};
 use crate::icons::{self, Icon};
@@ -791,7 +793,8 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font, width: f32) -> E
         .push_maybe(
             view.side_item
                 .as_ref()
-                .filter(|_| view.root.is_some() && !dragging)
+                // Com o menu do botao direito aberto as acoes ja estao nele.
+                .filter(|_| view.root.is_some() && !dragging && !view.menu_open())
                 .map(|item| view.side_actions(item, tokens)),
         )
         .spacing(10),
@@ -806,7 +809,9 @@ pub fn sidebar(view: &GitView, tokens: ThemeTokens, mono: Font, width: f32) -> E
     })
     .style(theme::sidebar_container);
     // Soltar fora de uma branch cancela o arraste.
-    mouse_area(panel).on_release(Msg::DragEnd).into()
+    context_area(mouse_area(panel).on_release(Msg::DragEnd), |at| {
+        Msg::Menu(MenuMsg::OpenAt(at))
+    })
 }
 
 impl GitView {
@@ -1112,6 +1117,7 @@ impl GitView {
         })
         .on_press(Msg::SidePress(item.clone()))
         .on_release(Msg::SideRelease(item.clone()))
+        .on_right_press(Msg::Menu(MenuMsg::Target(item.clone())))
         .on_enter(Msg::SideHover(item.clone(), true))
         .on_exit(Msg::SideHover(item, false))
         .into()
@@ -1776,7 +1782,10 @@ impl GitView {
             ),
             (None, Some(_)) => {
                 let content = match self.mode {
-                    Mode::History => self.view_history(tokens, mono),
+                    // O botao direito no rotulo de uma branch abre o menu dela.
+                    Mode::History => context_area(self.view_history(tokens, mono), |at| {
+                        Msg::Menu(MenuMsg::OpenAt(at))
+                    }),
                     Mode::Changes => self.view_changes(tokens, mono),
                     Mode::File => self.view_file(tokens, mono),
                     Mode::Stats => self.view_stats(tokens, mono),
@@ -1809,7 +1818,9 @@ impl GitView {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        if let Some((notice, _)) = &self.notice {
+        // O aviso tem sempre a sua camada, mesmo vazia: quando ele some com uma janela aberta, ela
+        // fica no mesmo lugar da arvore e o campo de texto nao perde o foco.
+        let toast: Element<'_, Msg> = if let Some((notice, _)) = &self.notice {
             let color = if notice.is_error {
                 tokens.danger
             } else {
@@ -1856,15 +1867,17 @@ impl GitView {
                 }),
             )
             .on_press(Msg::DismissNotice);
-            layers = layers.push(
-                container(toast)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(alignment::Horizontal::Center)
-                    .align_y(alignment::Vertical::Bottom)
-                    .padding(18),
-            );
-        }
+            container(toast)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Center)
+                .align_y(alignment::Vertical::Bottom)
+                .padding(18)
+                .into()
+        } else {
+            Space::new(Length::Shrink, Length::Shrink).into()
+        };
+        layers = layers.push(toast);
 
         if let Some(dialog) = &self.dialog {
             let card = mouse_area(self.view_dialog(dialog, tokens, mono)).on_press(Msg::Noop);
@@ -1971,7 +1984,10 @@ impl GitView {
                 tr("Traz os commits do remoto para a branch atual"),
                 Some(behind),
                 if has_branch && head.is_some_and(|h| h.upstream.is_some()) {
-                    enabled(Msg::Open(Dialog::Pull { rebase: false }))
+                    enabled(Msg::Open(Dialog::Pull {
+                        rebase: false,
+                        from: None,
+                    }))
                 } else {
                     None
                 },
@@ -1983,7 +1999,10 @@ impl GitView {
                 tr("Envia os commits da branch atual para o remoto"),
                 Some(ahead),
                 if has_branch && has_remote {
-                    enabled(Msg::Open(Dialog::Push { force: false }))
+                    enabled(Msg::Open(Dialog::Push {
+                        force: false,
+                        branch: None,
+                    }))
                 } else {
                     None
                 },
@@ -2303,7 +2322,17 @@ impl GitView {
             let mut subject = Row::new().spacing(5).align_y(Alignment::Center);
             if let Some(labels) = self.labels.get(&c.oid) {
                 for l in labels.iter().take(4) {
-                    subject = subject.push(ref_pill(l, tokens));
+                    let pill = ref_pill(l, tokens);
+                    let item = match l.kind {
+                        RefKind::Local => SideItem::Local(l.name.clone()),
+                        RefKind::Remote => SideItem::Remote(l.name.clone()),
+                        RefKind::Tag => {
+                            subject = subject.push(pill);
+                            continue;
+                        }
+                    };
+                    subject = subject
+                        .push(mouse_area(pill).on_right_press(Msg::Menu(MenuMsg::Target(item))));
                 }
                 if labels.len() > 4 {
                     subject = subject.push(muted(format!("+{}", labels.len() - 4), tokens));
@@ -4352,14 +4381,39 @@ impl GitView {
                 input("Mensagem (opcional)", message),
                 actions(tr("Guardar").into(), false, true),
             ],
-            Dialog::Pull { rebase } => {
-                let from = head.and_then(|h| h.upstream.clone()).unwrap_or_default();
-                column![
-                    title(trf("Puxar de {name}", &[("name", &from)])),
-                    muted(
-                        tr("Traz os commits novos do remoto para a branch atual."),
-                        tokens
+            Dialog::RenameBranch { from, name } => {
+                let new_name = name.trim();
+                let mut col = column![
+                    title(trf("Renomear {name}", &[("name", from)])),
+                    input("nome-novo", name),
+                ];
+                if git_branch::push_target(&self.refs, from).is_some_and(|t| t.exists) {
+                    col = col.push(muted(
+                        tr("Só a branch local muda de nome; a do remoto continua com o nome antigo."),
+                        tokens,
+                    ));
+                }
+                col.push(actions(
+                    tr("Renomear").into(),
+                    false,
+                    !new_name.is_empty() && new_name != from,
+                ))
+            }
+            Dialog::Pull { rebase, from } => {
+                let source = match from {
+                    Some((remote, branch)) => format!("{remote}/{branch}"),
+                    None => head.and_then(|h| h.upstream.clone()).unwrap_or_default(),
+                };
+                let what = match (from, head) {
+                    (Some(_), Some(head)) => trf(
+                        "Busca {name} no remoto e traz os commits dela para {head}.",
+                        &[("name", &source), ("head", &head.name)],
                     ),
+                    _ => tr("Traz os commits novos do remoto para a branch atual.").into(),
+                };
+                column![
+                    title(trf("Puxar de {name}", &[("name", &source)])),
+                    muted(what, tokens),
                     checkbox(tr("Rebase em vez de merge"), *rebase)
                         .style(theme::tick)
                         .on_toggle(|_| Msg::DialogToggle)
@@ -4368,26 +4422,44 @@ impl GitView {
                     actions(tr("Puxar").into(), false, true),
                 ]
             }
-            Dialog::Push { force } => {
-                let target = match head {
-                    Some(h) if h.upstream.is_some() && !h.gone => {
-                        h.upstream.clone().unwrap_or_default()
+            Dialog::Push { force, branch } => {
+                // `new`: o remoto ainda nao tem a branch, ou ela ainda nao a acompanha.
+                let (branch, target, new) = match branch {
+                    Some(name) => {
+                        let target = git_branch::push_target(&self.refs, name);
+                        let new = target.as_ref().is_none_or(|t| !t.exists);
+                        (
+                            name.clone(),
+                            target.map(|t| t.full()).unwrap_or_default(),
+                            new,
+                        )
                     }
-                    Some(h) => format!(
-                        "{}/{}",
-                        self.refs.default_remote().unwrap_or("origin"),
-                        h.name
-                    ),
-                    None => String::new(),
+                    None => {
+                        let target = match head {
+                            Some(h) if h.upstream.is_some() && !h.gone => {
+                                h.upstream.clone().unwrap_or_default()
+                            }
+                            Some(h) => format!(
+                                "{}/{}",
+                                self.refs.default_remote().unwrap_or("origin"),
+                                h.name
+                            ),
+                            None => String::new(),
+                        };
+                        (
+                            head.map(|h| h.name.clone()).unwrap_or_default(),
+                            target,
+                            head.is_some_and(|h| h.upstream.is_none() || h.gone),
+                        )
+                    }
                 };
-                let branch = head.map(|h| h.name.clone()).unwrap_or_default();
                 column![
                     title(trf(
                         "Enviar {branch} para {target}",
                         &[("branch", &branch), ("target", &target)]
                     )),
                     muted(
-                        if head.is_some_and(|h| h.upstream.is_none() || h.gone) {
+                        if new {
                             tr("A branch ainda não existe no remoto; ela passa a ser acompanhada.")
                         } else {
                             tr("Envia os commits locais que o remoto ainda não tem.")
@@ -4676,10 +4748,16 @@ impl GitView {
                 }
                 let problem = git_rebase::validate_steps(steps);
                 let mut col = column![
-                    title(trf(
-                        "Rebase interativo de {branch} desde {oid}",
-                        &[("branch", &branch), ("oid", &git_history::short_oid(base))]
-                    )),
+                    title(match self.rebase_onto.as_ref().filter(|(oid, _)| oid == base) {
+                        Some((_, name)) => trf(
+                            "Rebase interativo de {branch} sobre {name}",
+                            &[("branch", &branch), ("name", name)],
+                        ),
+                        None => trf(
+                            "Rebase interativo de {branch} desde {oid}",
+                            &[("branch", &branch), ("oid", &git_history::short_oid(base))],
+                        ),
+                    }),
                     muted(
                         tr("O primeiro da lista é aplicado primeiro. Arraste pela alça ou use as setas para mudar a ordem. Os commits são reescritos; se a branch já foi enviada, o próximo envio precisa ser forçado."),
                         tokens

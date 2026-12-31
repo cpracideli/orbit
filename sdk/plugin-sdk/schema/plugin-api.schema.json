@@ -1,0 +1,1603 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Orbit plugin API 1",
+  "$defs": {
+    "Capability": {
+      "enum": [
+        "ai:pre_prompt",
+        "ai:post_response",
+        "ai:tool_guard",
+        "events:read",
+        "ui:tab",
+        "ui:sidebar",
+        "ui:companion",
+        "ui:statusbar",
+        "commands",
+        "storage",
+        "net:allowlist",
+        "fs:workspace_read",
+        "flow:hooks",
+        "agents:prompt",
+        "process:unsandboxed"
+      ]
+    },
+    "Runtime": {
+      "enum": [
+        "deno",
+        "node",
+        "python",
+        "native"
+      ]
+    },
+    "HookPoint": {
+      "enum": [
+        "prompt.transform",
+        "prompt.context",
+        "response.observe",
+        "tool.guard",
+        "flow.node.before",
+        "flow.node.after"
+      ]
+    },
+    "Manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "engines": {
+          "$ref": "#/$defs/Engines"
+        },
+        "process": {
+          "$ref": "#/$defs/Process"
+        },
+        "activation": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Capability"
+          }
+        },
+        "net": {
+          "$ref": "#/$defs/Net"
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hook"
+          }
+        },
+        "contributes": {
+          "$ref": "#/$defs/Contributes"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "id",
+        "name",
+        "version",
+        "engines"
+      ],
+      "description": "The plugin.json file. Orbit enforces more rules than types can express."
+    },
+    "Engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "orbit": {
+          "type": "string"
+        },
+        "pluginApi": {
+          "const": "1"
+        }
+      },
+      "required": [
+        "orbit",
+        "pluginApi"
+      ]
+    },
+    "Process": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runtime": {
+          "$ref": "#/$defs/Runtime"
+        },
+        "entry": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime",
+        "entry"
+      ]
+    },
+    "Net": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": []
+    },
+    "Hook": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "point": {
+          "$ref": "#/$defs/HookPoint"
+        },
+        "timeoutMs": {
+          "type": "integer"
+        },
+        "onFailure": {
+          "enum": [
+            "continue",
+            "ask"
+          ]
+        }
+      },
+      "required": [
+        "point"
+      ]
+    },
+    "Contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Command"
+          }
+        },
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tab"
+          }
+        },
+        "companions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Companion"
+          }
+        },
+        "statusBar": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatusItem"
+          }
+        },
+        "sidebar": {
+          "$ref": "#/$defs/Sidebar"
+        }
+      },
+      "required": []
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ]
+    },
+    "Tab": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "fallback": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SidebarNode"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "entry"
+      ]
+    },
+    "Companion": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "renderer": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "renderer",
+        "entry"
+      ]
+    },
+    "StatusItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ]
+    },
+    "Sidebar": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SidebarNode"
+          }
+        }
+      },
+      "required": [
+        "title"
+      ]
+    },
+    "SidebarItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "badge": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SidebarItem"
+          }
+        }
+      },
+      "required": [
+        "label"
+      ]
+    },
+    "SidebarNode": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "markdown"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "badge"
+            },
+            "text": {
+              "type": "string"
+            },
+            "tone": {
+              "enum": [
+                "neutral",
+                "success",
+                "warning",
+                "danger"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "button"
+            },
+            "label": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "command"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "list"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SidebarItem"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "tree"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SidebarItem"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        }
+      ]
+    },
+    "RpcId": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RpcError": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "data": {}
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "Origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "type": "string"
+        },
+        "depth": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plugin",
+        "depth"
+      ]
+    },
+    "HookParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "point": {
+          "$ref": "#/$defs/HookPoint"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Origin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "point",
+        "text",
+        "tool",
+        "origin"
+      ]
+    },
+    "PluginAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "queue_prompt"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        }
+      ]
+    },
+    "HookResult": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "continue"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "replace_prompt"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "add_context"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "block"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "ask_user"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "actions"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PluginAction"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        }
+      ]
+    },
+    "CommandRunParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "EventName": {
+      "enum": [
+        "agent.status",
+        "terminal.closed"
+      ]
+    },
+    "AgentState": {
+      "enum": [
+        "idle",
+        "running",
+        "waiting_input",
+        "exited"
+      ]
+    },
+    "EventParams": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "event": {
+              "const": "agent.status"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/AgentState"
+            },
+            "dropped": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event",
+            "terminal",
+            "status",
+            "dropped"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "event": {
+              "const": "terminal.closed"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "dropped": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event",
+            "terminal",
+            "dropped"
+          ]
+        }
+      ]
+    },
+    "BridgeErrorCode": {
+      "enum": [
+        "too_large",
+        "invalid_message",
+        "unsupported_version",
+        "unknown_view",
+        "bad_origin",
+        "unknown_method",
+        "invalid_params",
+        "denied",
+        "not_supported"
+      ]
+    },
+    "BridgeError": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/BridgeErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ThemeTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dark": {
+          "type": "boolean"
+        },
+        "background": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "accent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "dark",
+        "background",
+        "surface",
+        "text",
+        "accent"
+      ]
+    },
+    "OrbitRequest": {
+      "description": "A request from Orbit to the plugin process.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "hook.run"
+            },
+            "params": {
+              "$ref": "#/$defs/HookParams"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "command.run"
+            },
+            "params": {
+              "$ref": "#/$defs/CommandRunParams"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ]
+        }
+      ]
+    },
+    "OrbitNotification": {
+      "description": "A notification from Orbit to the plugin process.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "jsonrpc": {
+          "const": "2.0"
+        },
+        "method": {
+          "const": "events.event"
+        },
+        "params": {
+          "$ref": "#/$defs/EventParams"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    },
+    "PluginNotification": {
+      "description": "A notification from the plugin process to Orbit.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "sidebar.set"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "nodes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/SidebarNode"
+                  }
+                }
+              },
+              "required": [
+                "nodes"
+              ]
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "method": {
+              "const": "statusBar.set"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "text"
+              ]
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "method",
+            "params"
+          ]
+        }
+      ]
+    },
+    "HostRequest": {
+      "description": "A request from the plugin process to Orbit.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "storage.get"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key"
+              ]
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "storage.set"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "key",
+                "value"
+              ]
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "storage.delete"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key"
+              ]
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "storage.keys"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {},
+              "required": []
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "events.subscribe"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/EventName"
+                  }
+                }
+              },
+              "required": [
+                "events"
+              ]
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "method": {
+              "const": "events.unsubscribe"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "events": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/EventName"
+                  }
+                }
+              },
+              "required": []
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "method"
+          ]
+        }
+      ]
+    },
+    "StorageGetResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "found": {
+          "type": "boolean"
+        },
+        "value": {}
+      },
+      "required": [
+        "found",
+        "value"
+      ]
+    },
+    "StorageDeleteResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deleted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ]
+    },
+    "StorageKeysResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "keys"
+      ]
+    },
+    "SubscriptionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EventName"
+          }
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "description": "The result of events.subscribe and events.unsubscribe."
+    },
+    "RpcResponse": {
+      "description": "A response, in either direction.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "result": {}
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "jsonrpc": {
+              "const": "2.0"
+            },
+            "id": {
+              "$ref": "#/$defs/RpcId"
+            },
+            "error": {
+              "$ref": "#/$defs/RpcError"
+            }
+          },
+          "required": [
+            "jsonrpc",
+            "id",
+            "error"
+          ]
+        }
+      ]
+    },
+    "BridgeCall": {
+      "description": "A message from a plugin tab to Orbit.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "events.subscribe"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "$ref": "#/$defs/EventName"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "events.unsubscribe"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "$ref": "#/$defs/EventName"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "commands.run"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "args": {}
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "storage.get"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "storage.set"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "key",
+                "value"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "net.fetch"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "init": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "url"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "workspace.readText"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "process.request"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "method": {
+                  "type": "string"
+                },
+                "params": {}
+              },
+              "required": [
+                "method"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method",
+            "params"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            },
+            "method": {
+              "const": "theme.current"
+            },
+            "params": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {},
+              "required": []
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "view",
+            "method"
+          ]
+        }
+      ]
+    },
+    "BridgeReply": {
+      "description": "The answer to a BridgeCall.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {}
+          },
+          "required": [
+            "v",
+            "id",
+            "ok",
+            "result"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "v": {
+              "const": 1
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/BridgeError"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "ok",
+            "error"
+          ]
+        }
+      ]
+    }
+  }
+}

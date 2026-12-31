@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use crate::manifest::{is_valid_id, is_valid_version, Manifest, MANIFEST_FILE};
 use crate::safe_mode::SafeModeReason;
 
-const MAX_ENTRIES: usize = 2_000;
-const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
-const MAX_DEPTH: usize = 16;
+pub(crate) const MAX_ENTRIES: usize = 2_000;
+pub(crate) const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+pub(crate) const MAX_DEPTH: usize = 16;
 
 /// A plugin with a valid manifest. It still needs a grant before it can run.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -19,6 +19,7 @@ mod away;
 mod bell;
 mod clone_project;
 mod closed_tabs;
+mod companion;
 mod context_guard;
 mod conversations;
 mod detached;
@@ -38,6 +39,8 @@ mod note_stage;
 mod notes_names;
 mod output_cards;
 mod phone_agent;
+mod plugin_sidebar;
+mod plugin_tabs;
 mod pr_notices;
 mod project_config_ui;
 mod project_icon;
@@ -841,8 +844,12 @@ pub enum Message {
     PaletteMoveSelection(isize),
     PaletteExecuteSelected,
     PluginHost(crate::plugin_host::Update),
+    PluginTab(plugin_tabs::Msg),
     Plugins(crate::plugins_settings::Msg),
     PromptHooks(prompt_hooks::Msg),
+    Companion(crate::companion_panel::Msg),
+    /// A link in the markdown of a plugin sidebar.
+    PluginLinkPressed(String),
     PluginStatusPressed {
         plugin: String,
         command: String,
@@ -1476,6 +1483,8 @@ pub enum ActivityItem {
     Notes,
     Orchestrator,
     Browser,
+    /// The declarative sidebars of plugins. Only offered while there is one.
+    Plugins,
 }
 
 /// One of the custom title-bar window controls.
@@ -1775,6 +1784,12 @@ pub struct OrbitApp {
         Option<iced::futures::channel::mpsc::UnboundedReceiver<crate::plugin_host::Update>>,
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
+    plugin_sidebars: Vec<plugin_sidebar::Panel>,
+    plugin_tabs: plugin_tabs::PluginTabs,
+    companion: crate::companion_panel::Panel,
+    /// Whether the plugin worker was started for companions, and asked for them.
+    companion_started: bool,
+    companion_watched: bool,
     plugins_ui: crate::plugins_settings::PluginsState,
     prompt_hooks: prompt_hooks::PromptHooks,
     palette: CommandPalette,
@@ -2495,9 +2510,14 @@ impl OrbitApp {
             update_notice: None,
             update_notice_gen: 0,
             plugin_host: None,
+            companion: Default::default(),
+            companion_started: false,
+            companion_watched: false,
             plugins_ui: Default::default(),
             plugin_updates: None,
             plugin_status: Vec::new(),
+            plugin_sidebars: Vec::new(),
+            plugin_tabs: Default::default(),
             prompt_hooks: Default::default(),
             palette,
             detected_agents: Vec::new(),
@@ -2751,6 +2771,8 @@ impl OrbitApp {
             event::listen_with(listen_dirty_close_events)
         } else if self.explorer_menu.is_open() {
             event::listen_with(explorer_menu::listen_explorer_menu_events)
+        } else if self.git_view.menu_open() {
+            event::listen_with(listen_branch_menu_events)
         } else if self.pending_link_open.is_some() {
             event::listen_with(listen_link_confirm_events)
         } else if self.pending_paste.is_some() {
@@ -2833,6 +2855,8 @@ impl OrbitApp {
             event::listen_with(listen_tab_rename_events)
         } else if self.welcome_visible() {
             event::listen_with(listen_welcome_events)
+        } else if self.git_tab_active() && self.git_view.branch_selected() {
+            event::listen_with(listen_git_branch_events)
         } else {
             event::listen_with(listen_app_events)
         };
@@ -2964,6 +2988,12 @@ impl OrbitApp {
                     .map(|_| Message::BrowserEventsTick),
             );
         }
+        if self.plugin_tabs.has_webview() {
+            subs.push(
+                iced::time::every(StdDuration::from_millis(100))
+                    .map(|_| Message::PluginTab(plugin_tabs::Msg::Tick)),
+            );
+        }
         if self.native_browser.is_embedded() {
             subs.push(event::listen_with(listen_browser_focus_events));
         }
@@ -3022,7 +3052,8 @@ impl OrbitApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle_message(message);
         let task = self.with_splits(task);
-        self.with_background_jobs(task)
+        let companion = self.companion_sync();
+        self.with_background_jobs(Task::batch([task, companion]))
     }
 
     fn handle_message(&mut self, message: Message) -> Task<Message> {
@@ -3326,12 +3357,13 @@ impl OrbitApp {
                 self.sync_palette_theme_preview();
             }
             Message::PluginHost(update) => return self.plugin_update(update),
+            Message::PluginTab(msg) => self.plugin_tab_message(msg),
             Message::Plugins(msg) => return self.handle_plugins(msg),
             Message::PromptHooks(msg) => return self.handle_prompt_hooks(msg),
+            Message::Companion(message) => return self.companion_message(message),
+            Message::PluginLinkPressed(url) => self.plugin_link(url),
             Message::PluginStatusPressed { plugin, command } => {
-                if let Some(host) = &self.plugin_host {
-                    host.run(plugin, command);
-                }
+                self.run_plugin_command(plugin, command);
             }
             Message::PaletteExecuteSelected => {
                 if let Some(command) = self.palette.selected_command() {
@@ -5658,7 +5690,10 @@ impl OrbitApp {
                     self.browser.apply_event(ev);
                 }
             }
-            Message::BrowserParentWindow(hwnd) => self.native_browser.set_parent_window(hwnd),
+            Message::BrowserParentWindow(hwnd) => {
+                self.plugin_tabs.set_parent(hwnd);
+                self.native_browser.set_parent_window(hwnd);
+            }
             Message::BrowserViewport(viewport) => self.native_browser.set_viewport(viewport),
             Message::BrowserFocusOrbit => self.native_browser.focus_orbit(),
             Message::ActivitySelect(item) => {
@@ -5904,7 +5939,22 @@ impl OrbitApp {
                 if matches!(msg, git_view::Msg::Tick) {
                     self.refresh_comment_targets(self.git_view.root().map(Path::to_path_buf));
                 }
-                return self.git_view.update(msg).map(Message::GitView);
+                let menu = matches!(msg, git_view::Msg::Menu(_));
+                let had_dialog = self.git_view.has_dialog();
+                let task = self.git_view.update(msg).map(Message::GitView);
+                if menu {
+                    self.sync_terminal_focus();
+                }
+                // A barra lateral do Git tambem aparece ao lado de outras abas, mas as janelas da
+                // area ficam na aba dela.
+                if !had_dialog && self.git_view.has_dialog() && !self.git_tab_active() {
+                    let tab_id = self.open_tool_tab(ToolTabKind::Git);
+                    if let Some(tabs) = self.active_tabs_mut() {
+                        tabs.select_tab(tab_id);
+                    }
+                    self.sync_terminal_focus();
+                }
+                return task;
             }
             Message::Git(git_panel::Msg::Worktrees) => return self.open_worktrees(),
             Message::Git(git_panel::Msg::OpenTerminal(path)) => {
@@ -6246,7 +6296,7 @@ impl OrbitApp {
         // Com a aba da ferramenta em segundo plano, o clique a traz para a frente; só com ela já
         // na tela é que ele recolhe a lateral.
         let on_screen = match item {
-            ActivityItem::Sessions | ActivityItem::Files => true,
+            ActivityItem::Sessions | ActivityItem::Files | ActivityItem::Plugins => true,
             ActivityItem::AgentMap => self.agent_map_shown(),
             ActivityItem::Browser => self.tool_tab_active(ToolTabKind::Browser),
             ActivityItem::Notes => self.tool_tab_active(ToolTabKind::Notes),
@@ -6307,7 +6357,7 @@ impl OrbitApp {
                 self.sync_terminal_focus();
                 return task;
             }
-            ActivityItem::Sessions | ActivityItem::Files => {}
+            ActivityItem::Sessions | ActivityItem::Files | ActivityItem::Plugins => {}
         }
 
         if same {
@@ -6382,7 +6432,10 @@ impl OrbitApp {
                 .style(theme::sidebar_container)
                 .into(),
             ActivityItem::Orchestrator => self.view_orchestrator_sidebar(),
-            ActivityItem::Browser | ActivityItem::AgentMap => self.view_sidebar(),
+            ActivityItem::Plugins if !self.plugin_sidebars.is_empty() => self.view_plugin_sidebar(),
+            ActivityItem::Browser | ActivityItem::AgentMap | ActivityItem::Plugins => {
+                self.view_sidebar()
+            }
         }
     }
 
@@ -6779,8 +6832,10 @@ impl OrbitApp {
         } else {
             window_chrome::resize_overlay(Message::WindowResizeStart)
         };
+        // Below the floating terminal, menus and dialogs.
         let base: Element<'_, Message> = stack![
             base,
+            self.view_companion().unwrap_or_else(empty),
             self.view_floating_panel().unwrap_or_else(empty),
             resize
         ]
@@ -6831,6 +6886,17 @@ impl OrbitApp {
 
         if let Some([backdrop, overlay]) = self.view_explorer_menu() {
             return stack![behind(base), backdrop, overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        if let Some(layers) = self
+            .git_view
+            .view_branch_menu(self.window_size, self.active_tokens)
+        {
+            let layers = layers.into_iter().map(|l| l.map(Message::GitView));
+            return iced::widget::Stack::with_children(std::iter::once(behind(base)).chain(layers))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into();
@@ -7268,6 +7334,7 @@ impl OrbitApp {
             return ActivityItem::Orchestrator;
         }
         match self.active_activity {
+            ActivityItem::Plugins if self.plugin_sidebars.is_empty() => ActivityItem::Sessions,
             ActivityItem::Browser if !self.tool_tab_active(ToolTabKind::Browser) => {
                 ActivityItem::Sessions
             }
@@ -8470,8 +8537,21 @@ impl OrbitApp {
             return Task::none();
         }
         match update {
+            Update::Companions(companions) => {
+                self.companion.set_companions(companions);
+                self.palette.set_companions(self.companion.len());
+                Task::none()
+            }
             Update::Status(items) => {
                 self.plugin_status = items;
+                Task::none()
+            }
+            Update::Sidebars(views) => {
+                self.plugin_sidebars = views.into_iter().map(plugin_sidebar::Panel::new).collect();
+                Task::none()
+            }
+            Update::Tabs(tabs) => {
+                self.plugin_tabs.set_catalog(tabs);
                 Task::none()
             }
             Update::Commands(commands) => {
@@ -8528,7 +8608,13 @@ impl OrbitApp {
     /// killed happens on another thread.
     fn stop_plugin_host(&mut self) -> Task<Message> {
         self.palette.set_plugin_commands(Vec::new());
+        self.palette.set_companions(0);
         self.plugin_status.clear();
+        self.plugin_sidebars.clear();
+        self.plugin_tabs.set_catalog(Vec::new());
+        self.companion.clear();
+        self.companion_started = false;
+        self.companion_watched = false;
         self.plugin_updates = None;
         self.prompt_hooks.drop_plugins();
         if let Some(host) = self.plugin_host.take() {
@@ -10552,6 +10638,8 @@ impl OrbitApp {
                         .view(self.active_tokens, self.git_mono_font())
                         .map(Message::GitView),
                 }
+            } else if let crate::tabs::TabContent::Plugin(id) = tab.content {
+                self.view_plugin_tab(tab, id)
             } else if let Some(file_id) = tab.file_id() {
                 self.view_file_editor(file_id)
             } else if self.detached.window_for_tab(tab.id).is_some() {
@@ -10788,6 +10876,9 @@ impl OrbitApp {
             (Some(ToolTabKind::Away), _) => Icon::History,
             (None, Some(agent)) => icons::agent_icon(agent),
             (None, None) if tab.file_id().is_some() => Icon::FileCode,
+            (None, None) if matches!(tab.content, crate::tabs::TabContent::Plugin(_)) => {
+                Icon::Orbit
+            }
             (None, None) => Icon::Terminal,
         }
     }
@@ -13112,10 +13203,21 @@ impl OrbitApp {
                 ui_text(pending.suspicious.reason(), tokens)
                     .size(13)
                     .color(tokens.text_secondary),
-                text(pending.url.clone())
-                    .size(12)
-                    .font(self.appearance.font_for_style(false, false))
-                    .color(tokens.text_primary),
+                // A long address wraps and scrolls: neither its host nor the buttons may be
+                // pushed out of sight.
+                container(
+                    scrollable(
+                        text(pending.url.clone())
+                            .size(12)
+                            .font(self.appearance.font_for_style(false, false))
+                            .color(tokens.text_primary)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                            .width(Length::Fill),
+                    )
+                    .direction(theme::thin_scroll())
+                    .style(theme::subtle_scrollbar),
+                )
+                .max_height(160.0),
                 horizontal_rule(1).style(theme::subtle_rule),
                 actions,
             ]
@@ -16359,9 +16461,7 @@ impl OrbitApp {
             }
             Command::OpenSettings => task = self.open_settings(),
             Command::Plugin { plugin, command } => {
-                if let Some(host) = &self.plugin_host {
-                    host.run(plugin, command);
-                }
+                self.run_plugin_command(plugin, command);
             }
             Command::OpenFirstRun => self.open_first_run(),
             Command::OpenWhatsNew => self.open_whats_new(),
@@ -16408,6 +16508,15 @@ impl OrbitApp {
                     self.explorer.toggle();
                 }
                 self.persist_state();
+            }
+            Command::CompanionToggle => {
+                return self.companion_message(crate::companion_panel::Msg::ToggleHidden)
+            }
+            Command::CompanionMode => {
+                return self.companion_message(crate::companion_panel::Msg::ToggleMode)
+            }
+            Command::CompanionCycle => {
+                return self.companion_message(crate::companion_panel::Msg::Cycle)
             }
             Command::ToggleNotes => {
                 self.show_sidebar(ActivityItem::Notes);
@@ -16727,6 +16836,7 @@ impl OrbitApp {
             || self.pending_close.is_some()
             || self.pending_dirty_close.is_some()
             || self.explorer_menu.is_open()
+            || self.git_view.menu_open()
             || self.pending_link_open.is_some()
             || self.pending_paste.is_some()
             || self.first_run_open
@@ -18494,9 +18604,9 @@ impl OrbitApp {
                 let active_tab = manager.tabs().get(active_index)?;
                 let preceding_persisted = manager.tabs()[..active_index]
                     .iter()
-                    .filter(|tab| tab.tool_kind().is_none())
+                    .filter(|tab| tab.is_persisted())
                     .count();
-                Some(if active_tab.tool_kind().is_some() {
+                Some(if !active_tab.is_persisted() {
                     preceding_persisted.saturating_sub(1)
                 } else {
                     preceding_persisted
@@ -22480,6 +22590,7 @@ impl OrbitApp {
             manager.shutdown();
         }
         self.native_browser.shutdown();
+        self.plugin_tabs.shutdown();
         api::forget_own_file(self.storage.config_dir());
         // Com `iced::daemon` fechar a janela principal nao encerra o app sozinho, e as
         // janelas destacadas fecham junto.
@@ -25956,6 +26067,53 @@ fn listen_azure_events(event: Event, status: event::Status, window: window::Id) 
         return Some(msg);
     }
     crate::azure_panel::key_msg(&event, status).map(Message::Azure)
+}
+
+/// Menu de uma branch aberto: as setas andam, `Enter` escolhe e os atalhos dele valem.
+fn listen_branch_menu_events(
+    event: Event,
+    _status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Some(msg) = window_event_message(&event, window) {
+        return Some(msg);
+    }
+    match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ModifiersChanged(modifiers))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            modifiers,
+            ..
+        }) => git_view::menu_key(&key, &modified_key, modifiers)
+            .map(|key| Message::GitView(git_view::Msg::Menu(git_view::MenuMsg::Key(key)))),
+        _ => None,
+    }
+}
+
+/// Area de Git com uma branch escolhida: os atalhos do menu dela valem, quando nenhum campo de
+/// texto ficou com a tecla. O resto segue como em qualquer aba.
+fn listen_git_branch_events(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    if let Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modified_key,
+        modifiers,
+        ..
+    }) = &event
+    {
+        let action = git_view::shortcut(key, modified_key, *modifiers)
+            .filter(|_| status == event::Status::Ignored);
+        if let Some(action) = action {
+            return Some(Message::GitView(git_view::Msg::BranchShortcut(action)));
+        }
+    }
+    listen_app_events(event, status, window)
 }
 
 /// Janela aberta na area de Git: Esc fecha.

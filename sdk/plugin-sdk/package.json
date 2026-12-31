@@ -1,0 +1,9 @@
+{
+  "name": "@orbit/plugin-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TypeScript types for Orbit plugins (plugin API 1). Not published.",
+  "type": "module",
+  "types": "src/index.ts",
+  "license": "MIT"
+}

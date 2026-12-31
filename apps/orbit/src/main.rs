@@ -29,6 +29,7 @@ mod clone_panel;
 mod close_guard;
 mod code_highlight;
 mod command_correction;
+mod companion_panel;
 mod composer;
 mod composer_vim;
 mod context_area;
@@ -64,6 +65,8 @@ mod keyboard_focus;
 mod library_panel;
 mod link_peek;
 mod links;
+#[cfg(all(feature = "browser", target_os = "linux"))]
+mod linux_gtk;
 mod live_note;
 mod look_art;
 mod markdown_paste;
@@ -77,6 +80,7 @@ mod palette;
 mod paste_guard;
 mod pdf_viewer;
 mod plugin_host;
+mod plugin_view;
 mod plugins_settings;
 mod process_panel;
 mod queue_panel;
@@ -85,6 +89,9 @@ mod remote;
 mod remote_settings;
 mod remote_tabs;
 mod reveal;
+#[cfg(test)]
+#[path = "../../../crates/orbit-plugins/tests/sdk_schema/mod.rs"]
+mod sdk_schema;
 mod servers;
 mod servers_settings;
 mod settings_ui;
@@ -219,6 +226,7 @@ fn main() -> iced::Result {
                 app.preview_theme_task(),
             ]);
             app.sync_embedded_browser();
+            app.sync_plugin_views();
             app.track_tab_mru();
             iced::Task::batch([
                 task,
