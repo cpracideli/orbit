@@ -87,7 +87,9 @@ impl NoteFile {
                 &[("path", &path.display()), ("err", &err)],
             )
         })?;
-        let buffer = Buffer::new(text.clone());
+        let mut buffer = Buffer::new(text.clone());
+        // Writing starts at the text, not at the properties.
+        buffer.move_to(super::markdown::first_place(&text), false);
         Ok(Self {
             path,
             revision: buffer.revision(),
@@ -107,6 +109,11 @@ impl NoteFile {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The file is now at `path`, with the same content.
+    pub fn moved_to(&mut self, path: PathBuf) {
+        self.path = path;
     }
 
     pub fn is_dirty(&self) -> bool {

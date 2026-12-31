@@ -275,7 +275,7 @@ impl OrbitApp {
                     ));
                     return Task::none();
                 }
-                return self.open_file_in_active_workspace(path, None, None);
+                return self.open_file_as_text(path, None, None);
             }
             ClosedContent::Tab {
                 sessions,

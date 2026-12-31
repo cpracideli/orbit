@@ -168,6 +168,26 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Daily note criada: Daily/{date}.md", "Daily note created: Daily/{date}.md"),
     ("Erro ao criar nota: {err}", "Error creating note: {err}"),
     ("Nota criada", "Note created"),
+    ("{name} agora está em {folder}", "{name} is now in {folder}"),
+    ("; links ajustados em {count} nota(s)", "; links updated in {count} note(s)"),
+    (
+        "; vínculo ajustado no .orbit/project.toml de {count} projeto(s)",
+        "; link updated in the .orbit/project.toml of {count} project(s)",
+    ),
+    ("Fica no mesmo vault", "Stays in its own vault"),
+    ("Não foi possível mover {name}: {err}", "Could not move {name}: {err}"),
+    (
+        "Espere os links da mudança anterior ficarem prontos",
+        "Wait for the links of the last move to be ready",
+    ),
+    (
+        "Esta pasta tem um vault configurado e não pode ser movida",
+        "This folder has a configured vault in it and cannot be moved",
+    ),
+    (
+        "Os links entre as notas não foram ajustados",
+        "The links between the notes were not updated",
+    ),
     ("Erro ao criar [[{target}]]: {err}", "Error creating [[{target}]]: {err}"),
     ("Escolha a tag que vai ser renomeada", "Choose the tag to rename"),
     ("Novo nome inválido: use letras, números, - _ e /", "Invalid new name: use letters, numbers, - _ and /"),
