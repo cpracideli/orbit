@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.127.0] - 2026-12-31
+
 ### Added
 
 - **Plugin sidebars**: an approved plugin with `ui:sidebar` can declare a native panel of lists, trees, markdown, badges and buttons, and its process can update it. A **Plugins** button shows on the activity rail only while there is one. See [docs/PLUGINS.md](docs/PLUGINS.md#sidebar).
