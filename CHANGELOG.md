@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.130.0] - 2026-12-31
+
 ### Added
 
 - Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
