@@ -20,7 +20,7 @@ use crate::scan::{inspect, list_files, Plugin};
 pub const GRANTS_FILE: &str = "plugin-grants.json";
 const PLUGINS_DIR: &str = "plugins";
 /// Copies are prepared here, where [`crate::scan()`] never looks.
-const STAGING_DIR: &str = "plugin-staging";
+pub(crate) const STAGING_DIR: &str = "plugin-staging";
 
 /// Reads the approvals. A damaged file is an error, so it is never overwritten.
 pub fn load_grants(config_dir: &Path) -> Result<GrantStore, String> {
@@ -63,7 +63,7 @@ fn save_grants(config_dir: &Path, grants: &GrantStore) -> Result<(), String> {
     })
 }
 
-fn require_absolute(config_dir: &Path) -> Result<(), String> {
+pub(crate) fn require_absolute(config_dir: &Path) -> Result<(), String> {
     if config_dir.is_absolute() {
         Ok(())
     } else {
@@ -72,7 +72,7 @@ fn require_absolute(config_dir: &Path) -> Result<(), String> {
 }
 
 /// Whether `path` is a real folder. A link or a file is an error.
-fn real_dir(path: &Path) -> Result<bool, String> {
+pub(crate) fn real_dir(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => Err(format!("{} is not a real folder", path.display())),
@@ -81,7 +81,7 @@ fn real_dir(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn ensure_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_dir(path: &Path) -> Result<(), String> {
     if !real_dir(path)? {
         fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
     }

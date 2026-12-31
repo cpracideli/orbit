@@ -11,6 +11,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use orbit_plugins::archive::{self, Unpacked};
+use orbit_plugins::github::{self, Http, Response, Source};
 use orbit_plugins::safe_mode::{ENV_VAR, FLAG};
 use orbit_plugins::{
     inspect, safe_mode, scaffold, scan, storage, store, Capability, GrantStatus, Plugin,
@@ -23,13 +25,17 @@ const USAGE: &str = "Usage: orbit plugin [--no-plugins] <command>\n\
      \n                    create a new Deno plugin, by default in ./<last part of the id>\
      \n  list              show the installed plugins and whether they are approved\
      \n  validate <path>   check a plugin folder without installing it\
-     \n  install <folder>  install a local folder after you approve its permissions\
+     \n  install <source> [--sha256 <hash>]\
+     \n                    install after you approve the permissions. The source is a folder,\
+     \n                    a zip file or github:<owner>/<repo>@<release tag or commit>;\
+     \n                    the hash is the one expected of the zip file\
      \n  disable <id>      withdraw the approval of a plugin and keep its files\
      \n  remove <id>       delete a plugin and its approval, keeping its stored data\
      \n  remove <id> --delete-data\
      \n                    also delete everything the plugin stored";
 
 const DELETE_DATA: &str = "--delete-data";
+const SHA256: &str = "--sha256";
 
 struct Context<'a> {
     config_dir: PathBuf,
@@ -39,6 +45,34 @@ struct Context<'a> {
     interactive: bool,
     input: &'a mut dyn BufRead,
     out: &'a mut dyn Write,
+    http: &'a dyn Http,
+}
+
+/// Asks GitHub without credentials. Redirects are left to [`Source::download`], which checks them.
+struct GitHubClient;
+
+impl Http for GitHubClient {
+    fn get(&self, url: &str) -> Result<Response, String> {
+        let response = reqwest::blocking::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(300))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .user_agent(concat!("orbit/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .and_then(|client| client.get(url).send())
+            .map_err(|e| format!("could not reach GitHub: {}", e.without_url()))?;
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        Ok(Response {
+            status: response.status().as_u16(),
+            location,
+            body: Box::new(response),
+        })
+    }
 }
 
 /// Runs `orbit plugin` when that is the command. Returns `None` otherwise.
@@ -59,6 +93,7 @@ pub fn run_from_args(args: &[String]) -> Option<Result<(), String>> {
         interactive,
         input: &mut io::stdin().lock(),
         out: &mut io::stdout().lock(),
+        http: &GitHubClient,
     };
     Some(run(&command, &mut context))
 }
@@ -84,7 +119,10 @@ fn run(command: &[&str], context: &mut Context) -> Result<(), String> {
             describe(context.out, &plugin)?;
             say(context.out, "The plugin is valid.")
         }
-        ["install", folder] => install(context, folder),
+        ["install", SHA256, hash, source] | ["install", source, SHA256, hash] => {
+            install(context, source, Some(hash))
+        }
+        ["install", source] if *source != SHA256 => install(context, source, None),
         ["disable", id] => {
             store::disable(&context.config_dir, id).map_err(|e| clean(&e))?;
             say(context.out, &format!("Disabled {id}."))
@@ -177,7 +215,75 @@ fn list(context: &mut Context) -> Result<(), String> {
     Ok(())
 }
 
-fn install(context: &mut Context, folder: &str) -> Result<(), String> {
+/// Reads or downloads a zip file, checks its hash and unpacks it.
+fn unpack(context: &mut Context, source: &str, hash: Option<&str>) -> Result<Unpacked, String> {
+    // A typo is reported before anything is downloaded.
+    let hash = hash.map(archive::parse_sha256).transpose()?;
+    let (bytes, published, origin) = if source.starts_with(github::PREFIX) {
+        let source = Source::parse(source)?;
+        say(context.out, "Downloading from GitHub...")?;
+        let download = source.download(context.http, context.safe_mode)?;
+        (download.bytes, download.published_sha256, download.origin)
+    } else {
+        let bytes = archive::read_file(&absolute(source)?, context.safe_mode)?;
+        (bytes, None, source.to_string())
+    };
+    // Both are checked: the hash the person expects never replaces the published one.
+    if let (Some(hash), Some(published)) = (&hash, &published) {
+        if hash != published {
+            return Err(format!(
+                "the SHA-256 does not match: expected {hash}, GitHub published {published}"
+            ));
+        }
+    }
+    let expected = hash.as_ref().or(published.as_ref());
+    let unpacked = archive::unpack(
+        &context.config_dir,
+        &bytes,
+        expected.map(String::as_str),
+        context.safe_mode,
+    )?;
+    let checked = match (&hash, &published) {
+        (Some(_), _) => "matches the one you gave",
+        (None, Some(_)) => "matches the one published by GitHub",
+        (None, None) => "not verified: compare it with the one the author published",
+    };
+    let line = format!(
+        "From: {}\nArchive SHA-256: {} ({checked})",
+        clean(&origin),
+        unpacked.sha256()
+    );
+    say(context.out, &line)?;
+    Ok(unpacked)
+}
+
+/// Says what changes when another version of the plugin is already installed.
+fn describe_update(context: &mut Context, plugin: &Plugin) -> Result<(), String> {
+    let grants = store::load_grants(&context.config_dir).map_err(|e| clean(&e))?;
+    let report = scan(&context.config_dir, &context.orbit, context.safe_mode);
+    let installed = report.plugins.iter().find(|p| {
+        p.manifest.id == plugin.manifest.id
+            && p.manifest.version != plugin.manifest.version
+            && grants.status(p) == GrantStatus::Approved
+    });
+    let Some(installed) = installed else {
+        return Ok(());
+    };
+    let line = format!(
+        "This replaces the approved version {}, which will be disabled.",
+        installed.manifest.version
+    );
+    say(context.out, &line)?;
+    for capability in &plugin.manifest.capabilities {
+        if !installed.manifest.capabilities.contains(capability) {
+            let line = format!("  New permission: {}", capability.name());
+            say(context.out, &line)?;
+        }
+    }
+    Ok(())
+}
+
+fn install(context: &mut Context, source: &str, hash: Option<&str>) -> Result<(), String> {
     if context.safe_mode.is_some() {
         return Err("Safe Mode is on: plugins cannot be installed".into());
     }
@@ -185,9 +291,20 @@ fn install(context: &mut Context, folder: &str) -> Result<(), String> {
         return Err("installing needs an interactive terminal to approve the permissions".into());
     }
     store::load_grants(&context.config_dir).map_err(|e| clean(&e))?;
-    let source = absolute(folder)?;
+    let folder = absolute(source)?;
+    // Kept until the end: dropping it deletes the unpacked files.
+    let mut unpacked = None;
+    let source = if source.starts_with(github::PREFIX) || folder.is_file() {
+        let archive = unpack(context, source, hash).map_err(|e| clean(&e))?;
+        unpacked.insert(archive).dir().to_path_buf()
+    } else if hash.is_some() {
+        return Err(format!("{SHA256} is only for zip files and GitHub"));
+    } else {
+        folder
+    };
     let plugin = inspect(&source, &context.orbit).map_err(|e| clean(&e))?;
     describe(context.out, &plugin)?;
+    describe_update(context, &plugin)?;
     let manifest = &plugin.manifest;
     if manifest.capabilities.contains(&Capability::Storage)
         && storage::has_data(&context.config_dir, &manifest.id)
@@ -311,7 +428,85 @@ mod tests {
         dir
     }
 
+    /// Answers with the release of `github:o/r@v1`, then with its zip file.
+    struct FakeGitHub {
+        zip: Vec<u8>,
+        digest: String,
+    }
+
+    impl Http for FakeGitHub {
+        fn get(&self, url: &str) -> Result<Response, String> {
+            let body = if url.starts_with("https://api.github.com/") {
+                let digest = &self.digest;
+                format!(
+                    r#"{{"tag_name":"v1","assets":[{{"name":"p.zip","digest":"sha256:{digest}"}}]}}"#
+                )
+                .into_bytes()
+            } else {
+                self.zip.clone()
+            };
+            Ok(Response {
+                status: 200,
+                location: None,
+                body: Box::new(io::Cursor::new(body)),
+            })
+        }
+    }
+
+    /// Fails the test when anything is requested.
+    struct NoNetwork;
+
+    impl Http for NoNetwork {
+        fn get(&self, url: &str) -> Result<Response, String> {
+            panic!("unexpected request to {url}")
+        }
+    }
+
+    /// A zip file with only an uncompressed `plugin.json`.
+    fn plugin_zip(version: &str, capabilities: &str) -> Vec<u8> {
+        let json = format!(
+            r#"{{"schemaVersion":1,"id":"{ID}","name":"A","version":"{version}",
+                "engines":{{"orbit":"*","pluginApi":"1"}},"capabilities":{capabilities}}}"#
+        );
+        let mut crc = flate2::Crc::new();
+        crc.update(json.as_bytes());
+        let size = (json.len() as u32).to_le_bytes();
+        let mut common = vec![0; 8];
+        common.extend(crc.sum().to_le_bytes());
+        common.extend(size);
+        common.extend(size);
+        common.extend(11u16.to_le_bytes());
+        common.extend([0; 2]);
+
+        let mut zip = b"PK\x03\x04\x14\0".to_vec();
+        zip.extend(&common);
+        zip.extend(b"plugin.json");
+        zip.extend(json.as_bytes());
+        let start = zip.len() as u32;
+        zip.extend(b"PK\x01\x02\x14\x03\x14\0");
+        zip.extend(&common);
+        zip.extend([0; 14]);
+        zip.extend(b"plugin.json");
+        let length = zip.len() as u32 - start;
+        zip.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+        zip.extend(length.to_le_bytes());
+        zip.extend(start.to_le_bytes());
+        zip.extend([0; 2]);
+        zip
+    }
+
     fn call(
+        config: &Path,
+        command: &[&str],
+        answer: &str,
+        interactive: bool,
+        safe_mode: Option<SafeModeReason>,
+    ) -> (Result<(), String>, String) {
+        call_with(&NoNetwork, config, command, answer, interactive, safe_mode)
+    }
+
+    fn call_with(
+        http: &dyn Http,
         config: &Path,
         command: &[&str],
         answer: &str,
@@ -328,6 +523,7 @@ mod tests {
                 interactive,
                 input: &mut answer.as_bytes(),
                 out: &mut out,
+                http,
             },
         );
         (result, String::from_utf8(out).unwrap())
@@ -403,6 +599,99 @@ mod tests {
         assert_eq!(call(config, &["remove", ID], "", false, safe).0, Ok(()));
         let (_, listed) = call(config, &["list"], "", false, None);
         assert!(listed.contains("No plugins"), "{listed}");
+    }
+
+    #[test]
+    fn a_zip_file_is_installed_only_after_review() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        let files = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: Vec<u8>| {
+            let path = files.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let first = file("1.zip", plugin_zip("1.0.0", "[]"));
+        let second = file("2.zip", plugin_zip("2.0.0", r#"["storage"]"#));
+        let staging = config.join("plugin-staging");
+
+        let safe = Some(SafeModeReason::Environment);
+        for (answer, interactive, mode) in [
+            ("no\n", true, None),
+            ("yes\n", false, None),
+            ("yes\n", true, safe),
+        ] {
+            let (result, _) = call(config, &["install", &first], answer, interactive, mode);
+            assert!(result.is_err(), "{answer:?} {interactive} {mode:?}");
+            assert!(!config.join("plugins").exists() && !staging.exists());
+        }
+        let wrong = "0".repeat(64);
+        for hash in [wrong.as_str(), "abc"] {
+            let command = ["install", &first, SHA256, hash];
+            assert!(call(config, &command, "yes\n", true, None).0.is_err());
+        }
+        let folder = plugin_folder();
+        let command = ["install", folder.path().to_str().unwrap(), SHA256, &wrong];
+        assert!(call(config, &command, "yes\n", true, None).0.is_err());
+        assert!(!config.join("plugins").exists());
+
+        let (result, out) = call(config, &["install", &first], "yes\n", true, None);
+        assert_eq!(result, Ok(()), "{out}");
+        assert!(out.contains("not verified"), "{out}");
+
+        // Refusing an update keeps the approved version.
+        let update = ["install", second.as_str()];
+        let (result, out) = call(config, &update, "no\n", true, None);
+        assert!(result.is_err());
+        assert!(out.contains("replaces the approved version 1.0.0"), "{out}");
+        assert!(out.contains("New permission: storage"), "{out}");
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("1.0.0 - A - approved"), "{listed}");
+        assert!(!listed.contains("2.0.0"), "{listed}");
+
+        assert_eq!(call(config, &update, "yes\n", true, None).0, Ok(()));
+        let (_, listed) = call(config, &["list"], "", false, None);
+        assert!(listed.contains("1.0.0 - A - disabled"), "{listed}");
+        assert!(listed.contains("2.0.0 - A - approved"), "{listed}");
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn a_github_release_must_match_its_hashes() {
+        let config = tempfile::tempdir().unwrap();
+        let config = config.path();
+        let zip = plugin_zip("1.0.0", "[]");
+        let unpacked = archive::unpack(config, &zip, None, None).unwrap();
+        let digest = unpacked.sha256().to_string();
+        drop(unpacked);
+        let wrong = "0".repeat(64);
+        let install = ["install", "github:o/r@v1"];
+        let good = FakeGitHub {
+            zip: zip.clone(),
+            digest,
+        };
+        let bad = FakeGitHub {
+            zip,
+            digest: wrong.clone(),
+        };
+
+        let (result, _) = call_with(&bad, config, &install, "yes\n", true, None);
+        assert!(result.unwrap_err().contains("does not match"));
+        let expecting = ["install", SHA256, &wrong, "github:o/r@v1"];
+        let (result, _) = call_with(&good, config, &expecting, "yes\n", true, None);
+        assert!(result.unwrap_err().contains("does not match"));
+        // Nothing is requested in Safe Mode, without a terminal or for an unpinned source.
+        let safe = Some(SafeModeReason::Flag);
+        assert!(call(config, &install, "yes\n", true, safe).0.is_err());
+        assert!(call(config, &install, "yes\n", false, None).0.is_err());
+        let unpinned = ["install", "github:o/r"];
+        assert!(call(config, &unpinned, "yes\n", true, None).0.is_err());
+        assert!(!config.join("plugins").exists());
+
+        let (result, out) = call_with(&good, config, &install, "yes\n", true, None);
+        assert_eq!(result, Ok(()), "{out}");
+        assert!(out.contains("o/r, release v1, p.zip"), "{out}");
+        assert!(out.contains("published by GitHub"), "{out}");
     }
 
     #[test]
