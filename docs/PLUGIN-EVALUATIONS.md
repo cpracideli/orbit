@@ -12,7 +12,7 @@ Closes the two open evaluations of the plugin platform (E10d). Written against `
 ### Today
 
 - Plugins are declarative, WebView pages, or a process speaking JSON-RPC over stdio (`deno`, `node`, `python`, `native`). `"runtime": "wasm"` is rejected with `WasmReserved` (`crates/orbit-plugins/src/manifest.rs`).
-- `deno` is the only restricted runtime: `--no-prompt --no-remote --no-npm` and `--allow-net` only for granted hosts (`process.rs`). The others run as the current user.
+- `deno` is the only restricted runtime: `--no-prompt --no-remote --no-npm --no-config --no-lock` and `--allow-net` only for granted hosts (`process.rs`). The others run as the current user.
 - WebView pages can already run Wasm (`'wasm-unsafe-eval'` in the CSP, `assets.rs`).
 - `orbit-plugins` has a deliberately small dependency set: no async runtime, no compiler.
 
@@ -66,8 +66,8 @@ Orbit already runs as an Iced daemon with more than one window (detached panes),
 | --- | --- | --- | --- | --- |
 | Windows | Yes | Yes | Yes | **Blocked today** |
 | Linux X11 | Window manager hint ([`_NET_WM_STATE_ABOVE`](https://specifications.freedesktop.org/wm-spec/latest/ar01s05.html)) | Yes | Yes | Needs a compositor (**unverified**) |
-| Linux Wayland | **No** | **No** | Yes | **Unverified** |
-| macOS | Yes ([window levels](https://developer.apple.com/documentation/appkit/nswindow/level-swift.struct)) | Yes | Yes ([`ignoresMouseEvents`](https://developer.apple.com/documentation/appkit/nswindow/ignoresmouseevents)) | **Unverified** |
+| Linux Wayland | **No** | **No** | Yes | Per-pixel alpha already used by the main window; untested in an overlay |
+| macOS | Yes ([window levels](https://developer.apple.com/documentation/appkit/nswindow/level-swift.struct)) | Yes | Yes ([`ignoresMouseEvents`](https://developer.apple.com/documentation/appkit/nswindow/ignoresmouseevents)) | Per-pixel alpha already used by the main window; untested in an overlay |
 
 "Yes" means the API exists; none of it was tried in Orbit.
 
