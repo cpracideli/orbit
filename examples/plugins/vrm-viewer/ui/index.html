@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>VRM Viewer</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <main>
+      <div id="stage"><canvas id="canvas" role="img" aria-label="A placeholder figure"></canvas></div>
+      <h1>VRM Viewer</h1>
+      <p id="status" aria-live="polite">A placeholder figure. Open a .vrm file of your own to see it here.</p>
+      <div class="actions">
+        <button id="open" type="button">Open model…</button>
+        <button id="toggle" type="button">Pause</button>
+        <button id="remove" type="button" hidden>Remove model</button>
+      </div>
+      <input id="file" type="file" accept=".vrm" hidden>
+    </main>
+    <script src="vendor.js"></script>
+    <script src="placeholder.js"></script>
+    <script src="textures.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

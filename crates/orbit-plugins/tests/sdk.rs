@@ -606,7 +606,8 @@ fn every_example_is_valid() {
             "lottie-mascot",
             "prompt-enricher",
             "sprite-companion",
-            "tool-guard"
+            "tool-guard",
+            "vrm-viewer"
         ]
     );
     for name in found {
@@ -619,6 +620,84 @@ fn every_example_is_valid() {
             // Nothing to download, and nothing outside the approved folder.
             assert!(!main.contains("import "), "{name} must not import");
         }
+    }
+}
+
+/// The VRM example ships no model and no remote address: its page draws with the vendored
+/// bundle, and you open a file of your own.
+#[test]
+fn vrm_example_is_self_contained() {
+    let plugin = example("vrm-viewer");
+    let mut grants = GrantStore::default();
+    grants.approve(&plugin);
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let root = AssetRoot::open(&plugin, &grants, &version).unwrap();
+    let tab = &plugin.manifest.contributes.tabs[0];
+    assert!(!tab.fallback.is_empty());
+    let page = root.url(tab);
+    let ui = "examples/plugins/vrm-viewer/ui";
+    let html = read(&format!("{ui}/index.html"));
+    for file in [
+        "style.css",
+        "vendor.js",
+        "placeholder.js",
+        "textures.js",
+        "app.js",
+    ] {
+        assert!(html.contains(&format!("\"{file}\"")), "{file}");
+        let url = page.replace("index.html", file);
+        root.resolve(&url, &grants).unwrap();
+        // The bundle keeps a few addresses as text; the CSP stops any request to them.
+        if file != "vendor.js" {
+            let text = read(&format!("{ui}/{file}"));
+            assert!(!text.contains("://"), "{file} names a remote address");
+        }
+    }
+
+    // Only the page: no model, and nothing else that would need its own license.
+    let mut files: Vec<String> = std::fs::read_dir(plugin.dir.join("ui"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "THIRD_PARTY_LICENSES.txt",
+            "app.js",
+            "index.html",
+            "placeholder.js",
+            "style.css",
+            "textures.js",
+            "vendor.js"
+        ]
+    );
+
+    // The bundle stays small, and its notices name the pinned versions.
+    let vendor = read(&format!("{ui}/vendor.js"));
+    assert!(vendor.len() < 1024 * 1024, "{} bytes", vendor.len());
+    let notices = read(&format!("{ui}/THIRD_PARTY_LICENSES.txt"));
+    let package: Value =
+        serde_json::from_str(&read("scripts/vrm-example-vendor/package.json")).unwrap();
+    for name in ["three", "@pixiv/three-vrm"] {
+        let pinned = package["devDependencies"][name].as_str().unwrap();
+        let entry = format!("{name} {pinned}");
+        assert!(vendor.lines().next().unwrap().contains(&entry), "{entry}");
+        assert!(notices.contains(&entry), "{entry}");
+    }
+}
+
+/// Runs the VRM example's loader over its vendored bundle. Skipped where Node is missing.
+#[test]
+fn vrm_example_refuses_textures_it_cannot_decode() {
+    let script = repo("scripts/vrm-example-vendor/textures.test.cjs");
+    match std::process::Command::new("node").arg(script).output() {
+        Ok(out) => assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}"),
     }
 }
 

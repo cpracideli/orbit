@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.133.0] - 2026-12-31
 
+### Changed
+
+- The Flow tab is one continuous conversation with every run, oldest to newest and grouped by day. Past runs are collapsed (status, cost, time, steps, summary and files), "Show graph" opens their graph and timeline in place, and a step of any run opens in the Inspector. The history can be searched, filtered to failed runs, expanded or collapsed at once, and is loaded in pages. Values that older runs did not record are left out.
+
+### Fixed
+
+- Plugin gallery errors are clearer: a missing index (HTTP 404) says where it was looked for and what to do, `orbit plugin install gallery:` without an id shows the usage, and an invalid index no longer echoes long text or control characters back.
+
 ## [0.132.0] - 2026-12-31
 
 ### Added
@@ -20,12 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The Flow tab is one continuous conversation with every run, oldest to newest and grouped by day. Past runs are collapsed (status, cost, time, steps, summary and files), "Show graph" opens their graph and timeline in place, and a step of any run opens in the Inspector. The history can be searched, filtered to failed runs, expanded or collapsed at once, and is loaded in pages. Values that older runs did not record are left out.
 - **Vault notes always open already formatted and ready to write in**, with no other click, also when they are opened from the explorer, the Command Palette, a search or a link in the terminal. These used to open as plain text in the code editor, which is still one click away in **Open the file in the editor**, in the note header.
-
-### Fixed
-
-- Plugin gallery errors are clearer: a missing index (HTTP 404) says where it was looked for and what to do, `orbit plugin install gallery:` without an id shows the usage, and an invalid index no longer echoes long text or control characters back.
 
 ## [0.131.0] - 2026-12-31
 
@@ -38,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The menu's shortcuts (`Ctrl+Shift+L`, `Ctrl+Shift+B`, `Ctrl+Shift+G`, `F2`, `Delete`, `Ctrl+C`) also work on the branch selected in the Git tab. Everywhere else those keys do what they did before.
 - **Stash and continue**: when Git refuses a checkout, pull, merge or rebase because of local changes, Orbit offers to stash them, run the operation and bring them back.
 - Lottie example plugin (`examples/plugins/lottie-mascot`): an original animated mascot in a WebView tab, drawn by a small player shipped with the plugin, with a notice where there is no WebView. See [docs/PLUGINS.md](docs/PLUGINS.md#native-companions).
+- VRM example plugin (`examples/plugins/vrm-viewer`): a WebView tab that shows a `.vrm` model you open yourself, with an original placeholder until then. No model is included. It draws with three.js and three-vrm (MIT), under the existing page policy.
 
 ## [0.130.0] - 2026-12-31
 
