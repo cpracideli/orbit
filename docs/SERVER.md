@@ -509,6 +509,24 @@ sudo systemctl start orbit-server
 Repeat for `devices.json` and `push.json` if the message points at them. Do not delete
 `identity.json` to "solve" it: without it, every device has to pair again (see "Backup" above).
 
+### Terminals or projects missing after a restart
+
+If `sessions.json` (the open projects and terminals) cannot be read, the server still starts, with
+only the `[[workspace]]` entries of `config.toml`. The unreadable file is never written over: it is
+kept next to it as `/var/lib/orbit-server/sessions.json.bad` (`.bad.1`, `.bad.2` and so on if there
+is already one), and the journal shows `invalid sessions.json` with the reason and the path.
+
+If the kept file can be repaired, put it back with the service stopped, because a running server
+writes `sessions.json` again when it stops:
+
+```bash
+sudo systemctl stop orbit-server
+sudo -u orbit cp -p /var/lib/orbit-server/sessions.json.bad /var/lib/orbit-server/sessions.json
+sudo systemctl start orbit-server
+```
+
+The saved screens of those terminals are not kept, so the terminals reopen empty.
+
 ### Running as root
 
 The binary refuses to start as root, before anything else:

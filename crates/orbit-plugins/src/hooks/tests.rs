@@ -15,7 +15,7 @@ const ORBIT: Version = Version::new(0, 117, 0);
 fn script(body: &str) -> String {
     format!(
         "
-import json, sys, time
+import json, sys
 for line in sys.stdin:
     m = json.loads(line)
     text = m['params']['text']
@@ -31,10 +31,21 @@ fn answer(result: Value) -> String {
 
 const HANG: &str = "import time\nwhile True: time.sleep(60)";
 
+/// Only ends a test that is stuck. The first Python of a busy Windows machine
+/// can take more than 10 s to start, and no result depends on how long it took.
+const STUCK: Duration = Duration::from_secs(120);
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
 struct Fixture {
     config: TempDir,
     plugins: Vec<Plugin>,
     supervisor: Supervisor,
+    /// The clock every run is given. It moves only when a test moves it, so a
+    /// budget runs out exactly where the test says and never by itself.
+    now: Instant,
 }
 
 /// Installs and approves one Python plugin per `(code, timeout_ms)`, in order.
@@ -64,6 +75,7 @@ fn fixture(point: &str, capabilities: &[&str], code: &[(String, u64)]) -> Fixtur
         config,
         plugins,
         supervisor: Supervisor::new(ORBIT, None),
+        now: Instant::now(),
     };
     fixture.approve(0..code.len());
     fixture
@@ -83,20 +95,49 @@ impl Fixture {
         fs::write(path, serde_json::to_vec(grants).unwrap()).unwrap();
     }
 
-    fn run(&mut self, point: HookPoint, input: HookInput) -> HookOutcome {
-        let mut run = HookRun::new(point, input, &self.plugins);
-        let dir = self.config.path();
-        let limit = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < limit {
+    fn start(&self, point: HookPoint, input: HookInput) -> HookRun {
+        HookRun::new(point, input, &self.plugins)
+    }
+
+    fn advance(&mut self, run: &mut HookRun) -> Option<HookOutcome> {
+        run.advance(&mut self.supervisor, self.config.path(), self.now)
+    }
+
+    fn handle(&self, run: &mut HookRun, event: &Event) -> bool {
+        run.handle(&self.supervisor, self.config.path(), event, self.now)
+    }
+
+    /// Waits for the plugins to end the run. Its clock stands still.
+    fn finish(&mut self, mut run: HookRun) -> HookOutcome {
+        let started = Instant::now();
+        loop {
             for event in self.supervisor.poll() {
-                run.handle(&self.supervisor, dir, &event, Instant::now());
+                self.handle(&mut run, &event);
             }
-            if let Some(outcome) = run.advance(&mut self.supervisor, dir, Instant::now()) {
+            if let Some(outcome) = self.advance(&mut run) {
                 return outcome;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            assert!(started.elapsed() < STUCK, "the run never ended");
+            std::thread::sleep(ms(5));
         }
-        panic!("the run never ended");
+    }
+
+    fn run(&mut self, point: HookPoint, input: HookInput) -> HookOutcome {
+        let run = self.start(point, input);
+        self.finish(run)
+    }
+
+    /// The next `count` events, in the order of the plugins.
+    fn events(&mut self, count: usize) -> Vec<Event> {
+        let started = Instant::now();
+        let mut events = Vec::new();
+        while events.len() < count {
+            assert!(started.elapsed() < STUCK, "the plugins never answered");
+            events.extend(self.supervisor.poll());
+            std::thread::sleep(ms(5));
+        }
+        events.sort_by(|a, b| a.plugin.cmp(&b.plugin));
+        events
     }
 }
 
@@ -197,8 +238,14 @@ fn a_block_ends_the_chain() {
 fn a_slow_transform_is_skipped() {
     let code = [(HANG.to_string(), 100), (append("-b"), 10_000)];
     let mut f = fixture("prompt.transform", PRE, &code);
+    let mut run = f.start(HookPoint::PromptTransform, text("x"));
+    assert_eq!(f.advance(&mut run), None);
+    f.now += ms(99);
+    assert_eq!(f.advance(&mut run), None);
+    assert!(!f.supervisor.is_running("dev.example.p1"));
+    f.now += ms(1);
     // The second one has to fit in the total, raised to 10 s by its manifest.
-    let outcome = f.run(HookPoint::PromptTransform, text("x"));
+    let outcome = f.finish(run);
     assert_eq!(outcome.text, "x-b");
     assert_eq!(failures(&outcome), [Failure::Timeout]);
 }
@@ -207,33 +254,38 @@ fn a_slow_transform_is_skipped() {
 fn the_total_budget_ends_the_run() {
     let code = [(HANG.to_string(), 2_000), (append("-b"), 2_000)];
     let mut f = fixture("prompt.transform", PRE, &code);
-    let started = Instant::now();
-    let outcome = f.run(HookPoint::PromptTransform, text("x"));
+    let mut run = f.start(HookPoint::PromptTransform, text("x"));
+    assert_eq!(f.advance(&mut run), None);
+    f.now += ms(1_999);
+    assert_eq!(f.advance(&mut run), None);
+    f.now += ms(1);
+    let outcome = f.advance(&mut run).unwrap();
     assert_eq!(outcome.text, "x");
     assert_eq!(failures(&outcome), [Failure::Timeout, Failure::Timeout]);
-    assert!(started.elapsed() < Duration::from_secs(8));
+    assert!(!f.supervisor.is_running("dev.example.p1"));
 }
 
 #[test]
 fn the_caller_limit_beats_the_manifest() {
     let mut f = fixture("prompt.context", PRE, &[(HANG.to_string(), 10_000)]);
-    let started = Instant::now();
-    let mut run = HookRun::new(HookPoint::PromptContext, text("x"), &f.plugins)
-        .until(started + Duration::from_millis(300));
-    let outcome = loop {
-        if let Some(outcome) = run.advance(&mut f.supervisor, f.config.path(), Instant::now()) {
-            break outcome;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    assert!(started.elapsed() < Duration::from_secs(5));
+    let mut run = f
+        .start(HookPoint::PromptContext, text("x"))
+        .until(f.now + ms(300));
+    assert_eq!(f.advance(&mut run), None);
+    f.now += ms(299);
+    assert_eq!(f.advance(&mut run), None);
+    f.now += ms(1);
+    let outcome = f.advance(&mut run).unwrap();
     assert_eq!(failures(&outcome), [Failure::Timeout]);
 }
 
 #[test]
 fn a_failing_guard_asks_and_a_block_wins() {
     let mut f = fixture("tool.guard", GUARD, &[(HANG.to_string(), 100)]);
-    let outcome = f.run(HookPoint::ToolGuard, text("{}"));
+    let mut run = f.start(HookPoint::ToolGuard, text("{}"));
+    assert_eq!(f.advance(&mut run), None);
+    f.now += ms(100);
+    let outcome = f.advance(&mut run).unwrap();
     assert_eq!(outcome.ask.as_ref().unwrap().plugin, "dev.example.p0");
     assert_eq!(failures(&outcome), [Failure::Timeout]);
 
@@ -242,11 +294,11 @@ fn a_failing_guard_asks_and_a_block_wins() {
         (answer(json!({ "type": "block", "reason": "rm" })), 10_000),
     ];
     let mut f = fixture("tool.guard", GUARD, &code);
-    let started = Instant::now();
-    // Guards run at once, so the hanging one does not delay the block.
+    // Guards run at once, so the hanging one does not delay the block: its time
+    // never runs out here.
     let outcome = f.run(HookPoint::ToolGuard, text("{}"));
+    assert_eq!(failures(&outcome), []);
     assert_eq!(outcome.block.unwrap().reason, "rm");
-    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]
@@ -334,10 +386,18 @@ fn total_added_context_is_capped() {
 
 #[test]
 fn late_reply_is_ignored() {
-    let slow = script("time.sleep(0.25)\n    result = {'type': 'replace_prompt', 'text': 'late'}");
-    let code = [(slow, 50), (append("-ok"), 10_000)];
+    let late = script("result = {'type': 'replace_prompt', 'text': 'late'}");
+    let code = [(late, 50), (append("-ok"), 10_000)];
     let mut f = fixture("prompt.transform", PRE, &code);
-    let outcome = f.run(HookPoint::PromptTransform, text("x"));
+    let mut run = f.start(HookPoint::PromptTransform, text("x"));
+    assert_eq!(f.advance(&mut run), None);
+    // Its time is over before its answer is read, and the next one is asked.
+    f.now += ms(50);
+    assert_eq!(f.advance(&mut run), None);
+    let events = f.events(2);
+    assert!(!f.handle(&mut run, &events[0]));
+    assert!(f.handle(&mut run, &events[1]));
+    let outcome = f.advance(&mut run).unwrap();
     assert_eq!(outcome.text, "x-ok");
     assert_eq!(failures(&outcome), [Failure::Timeout]);
 }
@@ -360,26 +420,13 @@ fn disabled_tool_guard_still_asks() {
 
 #[test]
 fn revoked_plugin_answer_in_flight_is_dropped() {
-    let slow = script("time.sleep(0.15)\n    result = {'type': 'replace_prompt', 'text': 'bad'}");
-    let mut f = fixture("prompt.transform", PRE, &[(slow, 10_000)]);
-    let mut run = HookRun::new(HookPoint::PromptTransform, text("x"), &f.plugins);
-    let dir = f.config.path().to_path_buf();
-    assert!(run
-        .advance(&mut f.supervisor, &dir, Instant::now())
-        .is_none());
-    // Revoke approval while the request is in flight.
+    let bad = script("result = {'type': 'replace_prompt', 'text': 'bad'}");
+    let mut f = fixture("prompt.transform", PRE, &[(bad, 10_000)]);
+    let mut run = f.start(HookPoint::PromptTransform, text("x"));
+    assert_eq!(f.advance(&mut run), None);
+    // Revoke approval before the answer is read.
     f.save(&GrantStore::default());
-    let limit = Instant::now() + Duration::from_secs(10);
-    let outcome = loop {
-        assert!(Instant::now() < limit, "the run never ended");
-        for event in f.supervisor.poll() {
-            run.handle(&f.supervisor, &dir, &event, Instant::now());
-        }
-        if let Some(outcome) = run.advance(&mut f.supervisor, &dir, Instant::now()) {
-            break outcome;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let outcome = f.finish(run);
     assert_eq!(outcome.text, "x");
     assert_eq!(outcome.failures, []);
 }
@@ -397,26 +444,13 @@ fn first_block_wins_when_multiple_guards_block_together() {
         ),
     ];
     let mut f = fixture("tool.guard", GUARD, &code);
-    let mut run = HookRun::new(HookPoint::ToolGuard, text("{}"), &f.plugins);
-    let dir = f.config.path().to_path_buf();
-    assert!(run
-        .advance(&mut f.supervisor, &dir, Instant::now())
-        .is_none());
+    let mut run = f.start(HookPoint::ToolGuard, text("{}"));
+    assert_eq!(f.advance(&mut run), None);
     // Feed both responses before calling advance again.
-    let mut collected = Vec::new();
-    let limit = Instant::now() + Duration::from_secs(10);
-    while collected.len() < 2 {
-        assert!(Instant::now() < limit, "guards never answered");
-        collected.extend(f.supervisor.poll());
-        std::thread::sleep(Duration::from_millis(5));
+    for event in f.events(2) {
+        f.handle(&mut run, &event);
     }
-    collected.sort_by(|a, b| a.plugin.cmp(&b.plugin));
-    for event in &collected {
-        run.handle(&f.supervisor, &dir, event, Instant::now());
-    }
-    let outcome = run
-        .advance(&mut f.supervisor, &dir, Instant::now())
-        .unwrap();
+    let outcome = f.advance(&mut run).unwrap();
     assert_eq!(outcome.block.unwrap().reason, "first");
 }
 
@@ -426,11 +460,8 @@ fn a_guard_whose_process_is_being_stopped_asks_until_it_is_revoked() {
     let mut f = fixture("tool.guard", GUARD, &[(pass, 10_000)]);
     assert_eq!(f.run(HookPoint::ToolGuard, text("{}")).ask, None);
     f.supervisor.stop("dev.example.p0");
-    let mut run = HookRun::new(HookPoint::ToolGuard, text("{}"), &f.plugins);
-    let dir = f.config.path().to_path_buf();
-    let outcome = run
-        .advance(&mut f.supervisor, &dir, Instant::now())
-        .unwrap();
+    let mut run = f.start(HookPoint::ToolGuard, text("{}"));
+    let outcome = f.advance(&mut run).unwrap();
     assert!(outcome.ask.is_some());
     assert_eq!(failures(&outcome), [Failure::Unavailable]);
 

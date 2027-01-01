@@ -1574,6 +1574,20 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Renames an unreadable file to `<name>.bad`, or `.bad.1`, `.bad.2`... without replacing an older
+/// one, and returns the new path.
+pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let base = format!("{}.bad", path.to_string_lossy());
+    let mut target = PathBuf::from(&base);
+    let mut n = 0u32;
+    while target.exists() {
+        n += 1;
+        target = PathBuf::from(format!("{base}.{n}"));
+    }
+    fs::rename(path, &target)?;
+    Ok(target)
+}
+
 /// Atomically writes a private file, setting 0600 before it becomes visible on
 /// Unix. Used for `remote.json`, which contains the desktop's private key.
 pub fn atomic_write_private(target: &Path, bytes: &[u8]) -> io::Result<()> {
