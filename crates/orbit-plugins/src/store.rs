@@ -568,6 +568,59 @@ mod tests {
         assert_eq!(SourceRecords::load(config), Ok(SourceRecords::default()));
     }
 
+    /// Turns the plugin in `dir` into a Deno one with this `main.ts`.
+    fn deno(dir: &Path, version: &str, code: &str) {
+        let json = format!(
+            r#"{{"schemaVersion":1,"id":"{ID}","name":"A","version":"{version}",
+                "engines":{{"orbit":"*","pluginApi":"1"}},
+                "process":{{"runtime":"deno","entry":"main.ts"}}}}"#
+        );
+        fs::write(dir.join(MANIFEST_FILE), json).unwrap();
+        fs::write(dir.join("main.ts"), code).unwrap();
+    }
+
+    #[test]
+    fn install_and_update_refuse_imports_from_outside_the_folder() {
+        let (config, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (config, from) = (config.path(), root.path().join("plugin"));
+        fs::create_dir(&from).unwrap();
+        fs::write(root.path().join("outside.ts"), "").unwrap();
+        let (good, bad) = ("import 'node:path';", "import '../outside.ts';");
+        let refused = |result: Result<PathBuf, String>| {
+            let error = result.unwrap_err();
+            assert!(error.contains("outside the plugin folder"), "{error}");
+        };
+
+        // The files are checked again, whatever the caller approved.
+        deno(&from, "1.0.0", good);
+        let mut approved = inspect(&from, &orbit()).unwrap();
+        deno(&from, "1.0.0", bad);
+        assert!(inspect(&from, &orbit()).is_err());
+        refused(install(config, &from, &approved, &orbit()));
+        assert!(!config.join("plugins").join(ID).exists());
+        assert!(!config.join(GRANTS_FILE).exists());
+
+        deno(&from, "1.0.0", good);
+        let origin = Source::parse("github:o/r@v1.0.0").unwrap();
+        let target = install_from_github(config, &from, &approved, &origin, &orbit()).unwrap();
+        let installed = inspect(&target, &orbit()).unwrap();
+        deno(&from, "1.1.0", bad);
+        approved.manifest.version = "1.1.0".into();
+        let next = Source::parse("github:o/r@v1.1.0").unwrap();
+        refused(update(
+            config,
+            &from,
+            &approved,
+            &installed,
+            true,
+            &next,
+            &orbit(),
+        ));
+        // The installed version stays as it was.
+        assert_eq!(status(config), [GrantStatus::Approved]);
+        assert_eq!(source_of(config, &installed), Ok(origin));
+    }
+
     #[test]
     fn approves_an_installed_plugin_again() {
         let (config, from) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

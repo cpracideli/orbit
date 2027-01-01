@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
-use crate::manifest::{is_valid_id, is_valid_version, Manifest, MANIFEST_FILE};
+use crate::imports;
+use crate::manifest::{is_valid_id, is_valid_version, Manifest, Runtime, MANIFEST_FILE};
 use crate::safe_mode::SafeModeReason;
 
 pub(crate) const MAX_ENTRIES: usize = 2_000;
@@ -159,7 +160,8 @@ fn load(dir: &Path, id: &str, orbit: &Version) -> Result<Plugin, String> {
 /// Checks a plugin folder of any name, such as one that is about to be
 /// installed. Nothing in it is run.
 ///
-/// Links are refused, including `dir` itself.
+/// Links are refused, including `dir` itself, and so is a Deno plugin that imports a file the
+/// hash does not cover.
 pub fn inspect(dir: &Path, orbit: &Version) -> Result<Plugin, String> {
     // Dropping a trailing separator keeps a link from being followed.
     let dir: PathBuf = dir.components().collect();
@@ -168,7 +170,7 @@ pub fn inspect(dir: &Path, orbit: &Version) -> Result<Plugin, String> {
         return Err(format!("{} is not a real folder", dir.display()));
     }
     // The manifest is parsed from the same bytes that are hashed.
-    let (sha256, manifest) = hash_folder(dir)?;
+    let (sha256, manifest, files) = hash_folder(dir)?;
     let manifest = manifest.ok_or_else(|| format!("{MANIFEST_FILE} is missing"))?;
     let manifest = Manifest::parse(&manifest).map_err(|e| e.to_string())?;
     if !manifest.supports_orbit(orbit) {
@@ -184,6 +186,22 @@ pub fn inspect(dir: &Path, orbit: &Version) -> Result<Plugin, String> {
         if !dir.join(entry).is_file() {
             return Err(format!("{entry} is missing"));
         }
+    }
+    if let Some(process) = manifest
+        .process
+        .as_ref()
+        .filter(|p| p.runtime == Runtime::Deno)
+    {
+        // Read again, not kept since the hash. Files that change in between cannot get through:
+        // the copy Orbit installs is made before it is inspected, and must have the same hash.
+        let is_file = |path: &str| {
+            files
+                .binary_search_by(|(f, _)| f.as_str().cmp(path))
+                .is_ok()
+        };
+        imports::check(&process.entry, is_file, |path| {
+            read(&dir.join(path), MAX_TOTAL_BYTES).map_err(|e| format!("{path}: {e}"))
+        })?;
     }
     Ok(Plugin {
         manifest,
@@ -227,19 +245,26 @@ pub(crate) fn list_files(
     Ok(())
 }
 
+/// The start of a file, up to `limit` bytes.
+fn read(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The hash, the bytes of the manifest and the sorted files.
+type Hashed = (String, Option<Vec<u8>>, Vec<(String, PathBuf)>);
+
 /// Hashes the folder and returns the manifest bytes, if there is a manifest.
-fn hash_folder(dir: &Path) -> Result<(String, Option<Vec<u8>>), String> {
+fn hash_folder(dir: &Path) -> Result<Hashed, String> {
     let mut files = Vec::new();
     list_files(dir, "", 0, &mut 0, &mut files)?;
     files.sort();
     let mut hasher = Sha256::new();
     let mut left = MAX_TOTAL_BYTES;
     let mut manifest = None;
-    for (relative, path) in files {
-        let mut bytes = Vec::new();
-        fs::File::open(path)
-            .and_then(|f| f.take(left + 1).read_to_end(&mut bytes))
-            .map_err(|e| format!("{relative}: {e}"))?;
+    for (relative, path) in &files {
+        let bytes = read(path, left + 1).map_err(|e| format!("{relative}: {e}"))?;
         left = left
             .checked_sub(bytes.len() as u64)
             .ok_or("the plugin is too large")?;
@@ -257,7 +282,7 @@ fn hash_folder(dir: &Path) -> Result<(String, Option<Vec<u8>>), String> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Ok((hex, manifest))
+    Ok((hex, manifest, files))
 }
 
 #[cfg(test)]
@@ -393,6 +418,42 @@ mod tests {
             fs::write(file, "").unwrap();
             assert_eq!(run(config.path()).plugins.len(), 1, "{entry}");
         }
+    }
+
+    #[test]
+    fn rejects_deno_plugins_that_import_files_outside_the_folder() {
+        let config = tempfile::tempdir().unwrap();
+        let dir = install(&config.path().join("plugins"), ID, "1.0.0", "*");
+        let text = fs::read_to_string(dir.join(MANIFEST_FILE)).unwrap();
+        let runtime = |name: &str| {
+            let extra = format!(
+                r#""process":{{"runtime":"{name}","entry":"src/main.ts"}},
+                    "capabilities":["process:unsandboxed"]"#
+            );
+            let json = text.replacen('{', &format!("{{{extra},"), 1);
+            fs::write(dir.join(MANIFEST_FILE), json).unwrap();
+        };
+        runtime("deno");
+        fs::create_dir(dir.join("src")).unwrap();
+        fs::write(dir.join("src/main.ts"), "import '../lib.ts';").unwrap();
+        fs::write(dir.join("lib.ts"), "export {};").unwrap();
+        // A script of a tab is not a module of the process.
+        fs::write(dir.join("page.js"), "import '/shared.js';").unwrap();
+        assert_eq!(run(config.path()).rejected, []);
+
+        // The file exists, so Deno would load it.
+        fs::write(dir.parent().unwrap().join("outside.ts"), "").unwrap();
+        fs::write(dir.join("lib.ts"), "\nexport * from '../outside.ts';").unwrap();
+        let report = run(config.path());
+        assert_eq!(report.plugins, []);
+        assert_eq!(
+            report.rejected[0].reason,
+            r#"lib.ts:2 imports "../outside.ts", which is outside the plugin folder"#
+        );
+
+        // The other runtimes can read any file anyway, which their permission says.
+        runtime("node");
+        assert_eq!(run(config.path()).plugins.len(), 1);
     }
 
     #[test]

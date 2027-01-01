@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `orbit-server` no longer loses a `sessions.json` it cannot read. It used to start without the saved projects and terminals and write over the file. Now the file is kept as `sessions.json.bad` (then `.bad.1`, `.bad.2`), and the server log says where.
 - **Plugins installed from a terminal show up in an open Orbit**: after `orbit plugin install`, the **Plugins** button on the activity rail, status bar items, tabs and companions appear within a few seconds. Until now the first plugin waited for the Command Palette to open or for a restart. `orbit plugin disable`, `remove` and `update` are noticed the same way.
 
+### Security
+
+- Deno plugins can no longer import files from outside their folder. Deno loads a static import, or `import()` of a plain string, without asking for read access, so such a file ran, or was read as JSON or text, without being covered by the hash you approved. `orbit plugin validate`, `install` and `update` now refuse the plugin and name the file and the line, and an installed one that does this is no longer started. See [docs/PLUGINS.md](docs/PLUGINS.md#imports).
+
 ## [0.134.0] - 2026-12-31
 
 ### Added
