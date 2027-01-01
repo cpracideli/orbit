@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `orbit-server` no longer loses a `sessions.json` it cannot read. It used to start without the saved projects and terminals and write over the file. Now the file is kept as `sessions.json.bad` (then `.bad.1`, `.bad.2`), and the server log says where.
+
 ## [0.134.0] - 2026-12-31
 
 ### Added
