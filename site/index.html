@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Orbit: one terminal for all your AI agents</title>
-<meta name="description" content="Orbit is a native terminal, written in Rust, for working with Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code. It shows which agent needs you and keeps an editor, Git and notes in the same window. Free and open source, for Windows, Linux and macOS.">
+<meta name="description" content="Orbit is a native terminal, written in Rust, for working with Claude Code, Codex, Antigravity, GitHub Copilot, OpenCode and Qwen Code. It shows which agent needs you and keeps an editor, Git and your Obsidian notes in the same window. Free and open source, for Windows, Linux and macOS.">
 <link rel="canonical" href="https://cpracideli.github.io/orbit/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
@@ -87,7 +87,7 @@
     <div class="stop stop-system" id="agents" data-stop=".455 .58" data-at=".51">
       <div class="wrap">
         <h2>Your agents, in one orbit</h2>
-        <p>Each agent gets its own tab, named after the conversation. It can also get its own Git worktree, so agents don’t touch each other’s files.</p>
+        <p>Each agent gets its own tab, named after the conversation. It can also get its own Git worktree, so agents don’t touch each other’s files. The Orbit map puts the agents of every project on one screen.</p>
         <ul class="brands" aria-label="Agents Orbit can launch">
         <li><img src="brands/claude-spark.svg" alt="" width="22" height="22" loading="lazy">Claude Code</li>
         <li><img src="brands/openai-blossom.svg" alt="" width="22" height="22" loading="lazy">Codex</li>
@@ -135,7 +135,7 @@
       <p>The live run flow shows what Claude Code did with your request: files read, commands, subagents and the reply. Click a step to see its input and output, or switch to the timeline to find the slow part.</p>
     </div>
     <figure class="clip" style="--fx: 70%">
-      <div class="clip-frame"><img src="media/fluxo.jpg" alt="Run flow of a Claude Code request: the request, a group of nine tools, a subagent and the reply, connected left to right" width="1440" height="900" loading="lazy" decoding="async"></div>
+      <div class="clip-frame"><img src="media/fluxo.jpg" alt="Run flow of a Claude Code request: the request, a group of seven tools, a subagent and the reply, connected left to right" width="1440" height="900" loading="lazy" decoding="async"></div>
       <figcaption>A Claude Code request, step by step.</figcaption>
     </figure>
   </div>
@@ -164,18 +164,18 @@
     </figure>
       </div>
       <div class="panel" role="tabpanel" id="p-git" aria-labelledby="t-git">
-        <p>Branch graph, staging by file, hunk or line, interactive rebase, blame and a three-column conflict editor. Comment on a line of the diff, or ask an agent to review changes and write tests.</p>
+        <p>Branch graph, staging by file, hunk or line, interactive rebase, blame and a three-column conflict editor. Right-click a branch to merge it, rebase or open a pull request, and see who commits and when in Statistics. Comment on a line of the diff, or ask an agent to review changes and write tests.</p>
         <figure class="clip" data-clip="Git area" style="--fx: 43%">
       <div class="clip-frame">
-        <img src="media/git.jpg" alt="From the diff of an older commit to the local changes, with one file staged for the next commit." width="1600" height="1000" loading="lazy" decoding="async">
-        <video muted loop playsinline preload="none" data-src="media/git.mp4" width="1600" height="1000" aria-label="From the diff of an older commit to the local changes, with one file staged for the next commit." tabindex="-1"></video>
+        <img src="media/git.jpg" alt="The diff of an older commit, the menu of a branch and the statistics of the repository." width="1600" height="1000" loading="lazy" decoding="async">
+        <video muted loop playsinline preload="none" data-src="media/git.mp4" width="1600" height="1000" aria-label="The diff of an older commit, the menu of a branch and the statistics of the repository." tabindex="-1"></video>
         <button class="clip-toggle" type="button" aria-label="Pause video: Git area"><svg class="i-pause" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><svg class="i-play" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l10 6-10 6z"/></svg></button>
       </div>
-      <figcaption>From the diff of an older commit to the local changes, with one file staged for the next commit.</figcaption>
+      <figcaption>The diff of an older commit, the menu of a branch and the statistics of the repository.</figcaption>
     </figure>
       </div>
       <div class="panel" role="tabpanel" id="p-editor" aria-labelledby="t-editor">
-        <p>An editor with syntax highlighting, find and replace, LSP diagnostics with one-click agent fixes, review and test actions, and previews for Markdown, JSON, CSV, images and PDF. If an agent changes the file on disk, Orbit warns you before you save over it.</p>
+        <p>An editor with syntax highlighting, find and replace, LSP diagnostics with one-click agent fixes, review and test actions, and previews for Markdown with Mermaid diagrams, JSON, CSV, SVG, images and PDF. If an agent changes the file on disk, Orbit warns you before you save over it.</p>
         <figure class="clip" data-clip="editor" style="--fx: 55%">
       <div class="clip-frame">
         <img src="media/editor.jpg" alt="Opening a file by name, searching for a word and previewing the README." width="1600" height="1000" loading="lazy" decoding="async">
@@ -197,7 +197,7 @@
     </figure>
       </div>
       <div class="panel" role="tabpanel" id="p-temas" aria-labelledby="t-temas">
-        <p>Six built-in themes with AA text contrast. Hover one to preview it on the whole window, or build a theme from an image. The interface is available in English and Portuguese.</p>
+        <p>Seven built-in themes with AA text contrast. Hover one to preview it on the whole window, or build a theme from an image. The interface is available in English and Portuguese.</p>
         <figure class="clip" data-clip="theme preview" style="--fx: 45%">
       <div class="clip-frame">
         <img src="media/temas.jpg" alt="Hovering a theme changes the whole window. Esc goes back to the one you had." width="1600" height="1000" loading="lazy" decoding="async">
@@ -212,6 +212,8 @@
     <div class="more">
       <h3>When there is more to do</h3>
       <dl>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/FEATURES.md#ai-agents">Flow</a></dt><dd>Splits a task into steps, runs them in parallel in isolated worktrees and brings the result back to your branch.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/AGENT-MAP.md">Orbit map</a></dt><dd>Each project is a planet and its agents go around it. Allow, answer or send a new request right there.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/QUEUE.md">Request queue</a></dt><dd>Write what comes next. Each free agent takes the next request.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/SAME-TASK.md">Same task, several agents</a></dt><dd>Send one task to 2 to 5 agents, compare the results and keep one.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/UNDO.md">Undo a request</a></dt><dd>Puts the files back as they were before the request, without touching Git history.</dd></div>
@@ -219,9 +221,13 @@
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/CONVERSATIONS.md">Past conversations</a></dt><dd>Search your conversations with Claude Code, Codex, Antigravity, GitHub Copilot and Qwen Code, and resume one in a tab.</dd></div>
         <div><dt>Autonomy levels</dt><dd>For Claude Code tabs: ask for everything by default, or allow safe read-only actions, custom rules or full auto. Questions, plan approvals and leaving the sandbox always ask.</dd></div>
         <div><dt>SSH and voice</dt><dd>One-click SSH connections with optional automatic command blocks and no stored passwords, plus agent voice and dictation in any terminal with your own dictation command.</dd></div>
-        <div><dt>Obsidian notes</dt><dd>Your vault next to the code, with wikilinks and shell blocks you can run from the note.</dd></div>
+        <div><dt>Obsidian notes</dt><dd>Your vault next to the code. Notes are formatted while you write, save on their own and move by dragging, with wikilinks and shell blocks you can run.</dd></div>
         <div><dt>Global search</dt><dd>Files, notes and past commands with <span class="keys"><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd></span>.</dd></div>
         <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/API.md">Local API and MCP</a></dt><dd>Off by default. Turn it on and Claude can open terminals and run commands in Orbit.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/AUTO-TASKS.md">Automatic tasks</a></dt><dd>Off by default. A large request to an agent becomes smaller tasks, each with the model that fits it.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/SEMANTIC-CONTEXT.md">Semantic context</a></dt><dd>Off by default. Messages carry signatures, references and compiler errors instead of whole files.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/CLONE.md">Clone a repository</a></dt><dd>Paste an address or pick one from GitHub or Azure DevOps, and it opens as a new project.</dd></div>
+        <div><dt><a href="https://github.com/cpracideli/orbit/blob/main/docs/PLUGINS.md">Plugins</a></dt><dd>Commands, panels, tabs and agent hooks. Each plugin runs only with the permissions you approve.</dd></div>
       </dl>
     </div>
   </div>
@@ -232,7 +238,7 @@
   <div class="wrap phone-grid">
     <div class="phone-text">
       <h2>Leave your desk. They keep working.</h2>
-      <p class="lead">Orbit on your phone shows which agent stopped and what it wants. Read the command or the lines that change, tap Allow and get on with your day.</p>
+      <p class="lead">Orbit on your phone shows which agent stopped and what it wants. Read the command or the lines that change, tap Allow and get on with your day. You can also chat with an agent, review a diff or start a Flow run.</p>
       <dl class="facts">
         <div><dt>Pair with a QR code</dt><dd>Runs in the browser on Android and iPhone. You can add it to the home screen and get notifications.</dd></div>
         <div><dt>End-to-end encrypted</dt><dd>Messages go through a relay you host yourself. It can’t read what’s in them.</dd></div>
@@ -287,11 +293,11 @@
       </article>
       <article class="bench-card">
         <span class="bench-label">Desktop installer</span>
-        <div class="bench-val">16.7<small>MiB</small></div>
-        <p>Windows setup 16.7 MiB, Linux <code>.deb</code> 16.6 MiB, macOS arm64 18.5 MiB — single native binary.</p>
+        <div class="bench-val">23.4<small>MiB</small></div>
+        <p>Windows setup 23.4 MiB, Linux <code>.deb</code> 23.6 MiB, macOS arm64 28.9 MiB — single native binary.</p>
       </article>
     </div>
-    <p class="bench-foot">Measured on Orbit v0.103.0 (<code>rustc 1.100.1</code>, Linux ARM64 Neoverse-N1, median of 5–11 release runs).</p>
+    <p class="bench-foot">Speed and memory measured on Orbit v0.103.0 (<code>rustc 1.100.1</code>, Linux ARM64 Neoverse-N1, median of 5–11 release runs). Installer sizes from v0.132.0.</p>
     <div class="sponsor-actions">
       <a class="btn" href="benchmarks.html">See full benchmarks &amp; methodology</a>
       <a class="link" href="benchmarks.html#reproduce">Run on your machine</a>

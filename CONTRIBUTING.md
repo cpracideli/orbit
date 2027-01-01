@@ -1,14 +1,15 @@
 # Contributing to Orbit
 
 This guide summarizes how to build, test and open a pull request. The commands
-below are the same ones CI runs (`.github/workflows/ci.yml`) and the ones the
-[README](README.md) documents; if anything here differs from them, CI and the
-README win.
+below are the same ones CI runs (`.github/workflows/ci.yml`); if anything here
+differs from them, CI wins.
 
 Before touching the code, it is worth reading:
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): boundaries between the crates and the overall design;
-- the "Workspace layout" section of the [README](README.md): where each part lives (`crates/`, `apps/orbit`, `apps/orbit-server`, `docs/`, `packaging/`, `vendor/`);
+- the [repository layout](docs/ARCHITECTURE.md#repository-layout): where each part lives (`crates/`, `apps/orbit`, `apps/orbit-server`, `docs/`, `packaging/`, `vendor/`);
+- [docs/FEATURES.md](docs/FEATURES.md): everything Orbit does. The README stays short, so the details of a new
+  feature go there or in the guide of its area;
 - the document in `docs/` for the area you are going to change (for example
   [docs/REMOTE.md](docs/REMOTE.md) for phone access and
   [docs/I18N.md](docs/I18N.md) for interface strings).
@@ -60,6 +61,9 @@ Build the release binary:
 ```bash
 cargo build --release --package orbit
 ```
+
+The integrated browser (`browser` feature) is on by default. On macOS it only provides
+the WKWebView of plugin tabs, and links open in the default browser.
 
 Without any WebView (no embedded browser and no plugin pages; no WebView2/WebKitGTK/WKWebView dependency):
 
