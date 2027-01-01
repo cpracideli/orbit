@@ -1,0 +1,92 @@
+# Temporary: repeats the hook tests on Windows. Never merge this branch.
+name: Hooks lab
+on:
+  push:
+    branches: [tmp/hooks-lab]
+permissions:
+  contents: read
+env:
+  T: crates/orbit-plugins/src/hooks/tests.rs
+  OLD: 932274f7c6ae01c6ac0d71f321b998da8199159a
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          mkdir out
+          exe() { cargo test --package orbit-plugins --lib --no-run --message-format=json | jq -r 'select(.executable != null) | .executable' | tail -1; }
+          cp "$(exe)" out/new.exe
+          git fetch -q --depth 1 origin "$OLD"
+          git checkout -q "$OLD" -- "$T"
+          touch "$T"
+          cp "$(exe)" out/old.exe
+          sha256sum out/*
+      - uses: actions/upload-artifact@v7
+        with: { name: tests, path: out }
+  repeat:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mode: cold, n: 1 }
+          - { mode: cold, n: 2 }
+          - { mode: cold, n: 3 }
+          - { mode: cold, n: 4 }
+          - { mode: cold, n: 5 }
+          - { mode: cold, n: 6 }
+          - { mode: busy, n: 1 }
+          - { mode: busy, n: 2 }
+          - { mode: slow, n: 1 }
+          - { mode: slow, n: 2 }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: tests, path: out }
+      - name: Repeat
+        run: |
+          mode=${{ matrix.mode }}; times=15; threads=4; oldtimes=0
+          case $mode in
+            busy) threads=16; oldtimes=3
+              for i in $(seq 24); do (while :; do :; done) & done ;;
+            slow) times=3; oldtimes=1
+              site=$(python -c "import site; print(site.getsitepackages()[-1])")
+              echo "import time; time.sleep(12)" > "$site/slow.pth"
+              time python -c "" ;;
+          esac
+          go() { # exe, run number
+            if out/$1.exe hooks::tests --test-threads=$threads > log.txt 2>&1; then r=PASS; else r=FAIL; fi
+            echo "RESULT $mode-${{ matrix.n }} $1 #$2 $r $(grep -a 'test result' log.txt)"
+            grep -a 'FAILED$' log.txt || true
+            [ $r = PASS ] || [ $1 = old ] || { cat log.txt; bad=1; }
+          }
+          bad=0
+          for i in $(seq $times); do go new $i; done
+          for i in $(seq $oldtimes); do go old $i; done
+          kill $(jobs -p) 2>/dev/null || true
+          exit $bad
+  mutants:
+    # Each break of the pipeline has to fail the test that guards it.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          F=crates/orbit-plugins/src/hooks.rs
+          run() { cargo test --package orbit-plugins --lib hooks::tests > log.txt 2>&1 && echo "RESULT $1 PASS" || echo "RESULT $1 FAIL"; grep -E 'FAILED$|^error' log.txt || true; }
+          run none; cat log.txt
+          mutant() { sed -i "$2" $F; git diff --stat; git diff --quiet && echo "RESULT $1 NOT APPLIED"; run "$1"; git checkout -q -- $F; }
+          mutant guards-one-by-one 's/HookPoint::ResponseObserve | HookPoint::ToolGuard/HookPoint::ResponseObserve/'
+          mutant no-plugin-budget 's/now >= self.pending\[index\].deadline.min(total)/now >= total/'
+          mutant no-total-budget 's/deadline.min(total) {/deadline {/; s/if now >= total {/if false {/'
+          mutant no-caller-limit 's/self.limit.map_or(end, |limit| end.min(limit))/end/'
+          mutant revoked-answer-used 's/if supervisor.allows(config_dir, id, self.point.capability()) {/if true {/'
+          mutant silent-stopped-guard 's/if self.guard_applies(config_dir, &who) {/if false {/'
+          mutant early-plugin-budget 's/let budget = hook.timeout_ms.map_or/let budget = Duration::from_millis(1).max(Duration::ZERO) + Duration::ZERO * 0 + hook.timeout_ms.map(|m| m - 2).map_or/'
