@@ -2383,6 +2383,7 @@ pub fn resolve_socket_arg(explicit: Option<&Path>) -> PathBuf {
 mod tests {
     use super::*;
     use crate::config::WorkspaceConfig;
+    use crate::state::SESSIONS_FILE;
 
     pub(super) fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("orbit-srv-{name}-{}", uuid::Uuid::new_v4()));
@@ -2760,6 +2761,28 @@ mod tests {
         let core = boot(&base, &project);
         let back = core.workspaces.iter().find(|w| w.id == away.id).unwrap();
         assert_eq!(back.sessions.len(), 1);
+        core.host.close_all();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_corrupt_sessions_file_is_kept_when_the_server_boots_and_saves() {
+        let base = temp_dir("restore-corrupt");
+        let project = base.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let state_dir = base.join("state");
+        crate::config::ensure_private_dir(&state_dir).unwrap();
+        let broken = r#"{"version":1,"workspaces":[{"name":"cut off"#;
+        std::fs::write(state_dir.join(SESSIONS_FILE), broken).unwrap();
+
+        let mut core = boot(&base, &project);
+        core.persist_all();
+
+        let aside = state_dir.join(format!("{SESSIONS_FILE}.bad"));
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
+        let saved = load_sessions(&state_dir);
+        assert_eq!(saved.workspaces.len(), 1);
+        assert_eq!(saved.workspaces[0].name, "demo");
         core.host.close_all();
         let _ = std::fs::remove_dir_all(&base);
     }

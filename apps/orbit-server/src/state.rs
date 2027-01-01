@@ -8,10 +8,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use orbit_core::remote::RemotePushTarget;
-use orbit_core::{AgentKind, OrbitStorage, SessionId, SessionKind, WorkspaceId};
+use orbit_core::{set_aside, AgentKind, OrbitStorage, SessionId, SessionKind, WorkspaceId};
 use orbit_remote_client::{DesktopIdentity, PairedDevice};
 use serde::{Deserialize, Serialize};
 
@@ -129,12 +130,30 @@ pub fn save_push_targets(
     write_secret_file(&path, &json).map_err(|e| format!("Failed to write {}: {e}", path.display()))
 }
 
+/// Workspaces and sessions to restore. A file that cannot be read is kept aside, so the next save
+/// does not erase it.
 pub fn load_sessions(state_dir: &Path) -> PersistedServerState {
     let path = state_dir.join(SESSIONS_FILE);
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    let parsed = match fs::read(&path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|err| err.to_string()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return PersistedServerState::default();
+        }
+        Err(err) => Err(err.to_string()),
+    };
+    parsed.unwrap_or_else(|err| {
+        match set_aside(&path) {
+            Ok(kept) => tracing::warn!(
+                %err,
+                kept = %kept.display(),
+                "invalid sessions.json; kept aside and starting without the saved sessions"
+            ),
+            Err(rename) => {
+                tracing::error!(%err, %rename, "invalid sessions.json, and it could not be kept aside");
+            }
+        }
+        PersistedServerState::default()
+    })
 }
 
 pub fn save_sessions(state_dir: &Path, state: &PersistedServerState) -> Result<(), String> {
@@ -412,13 +431,38 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_sessions_file_loads_default_and_is_left_in_place() {
+    fn corrupt_sessions_file_is_moved_aside_and_loads_default() {
         let tmp = TempState::new("sessions-corrupt");
         let path = tmp.path().join(SESSIONS_FILE);
+        let aside = tmp.path().join(format!("{SESSIONS_FILE}.bad"));
         write_private(&path, "[[[");
 
+        let loaded = load_sessions(tmp.path());
+        assert_eq!(loaded, PersistedServerState::default());
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "[[[");
+        assert_private_mode(&aside);
+
+        // The next save does not touch the kept file.
+        save_sessions(tmp.path(), &loaded).unwrap();
+        assert_eq!(load_sessions(tmp.path()), loaded);
+        assert_eq!(fs::read_to_string(&aside).unwrap(), "[[[");
+    }
+
+    #[test]
+    fn a_second_corrupt_sessions_file_does_not_replace_the_first() {
+        let tmp = TempState::new("sessions-corrupt-twice");
+        let path = tmp.path().join(SESSIONS_FILE);
+        write_private(&path, "first");
+        load_sessions(tmp.path());
+        // Not even text: a crash can leave zeros or garbage.
+        fs::write(&path, [0u8, 0xff, 0xfe]).unwrap();
         assert_eq!(load_sessions(tmp.path()), PersistedServerState::default());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "[[[");
+
+        let bad = |suffix: &str| tmp.path().join(format!("{SESSIONS_FILE}{suffix}"));
+        assert_eq!(fs::read(bad(".bad")).unwrap(), b"first");
+        assert_eq!(fs::read(bad(".bad.1")).unwrap(), [0u8, 0xff, 0xfe]);
+        assert!(!path.exists());
     }
 
     #[test]
