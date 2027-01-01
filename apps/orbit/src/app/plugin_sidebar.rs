@@ -235,22 +235,27 @@ mod tests {
 
     const ID: &str = "acme.desk";
 
+    /// What `orbit plugin install` leaves on disk.
+    fn install(config: &std::path::Path) {
+        let source = tempfile::tempdir().unwrap();
+        let manifest = json!({
+            "schemaVersion": 1, "id": ID, "name": "Desk", "version": "1.0.0",
+            "engines": { "orbit": "*", "pluginApi": "1" },
+            "capabilities": ["ui:sidebar"],
+            "contributes": { "sidebar": { "title": "Desk", "nodes": [
+                { "type": "markdown", "text": "[a](https://example.com) ![b](https://x.test/i.png)" }
+            ] } },
+        });
+        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
+        let orbit = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+        let inspected = orbit_plugins::inspect(source.path(), &orbit).unwrap();
+        orbit_plugins::store::install(config, source.path(), &inspected, &orbit).unwrap();
+    }
+
     fn app(installed: bool) -> (OrbitApp, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         if installed {
-            let source = tempfile::tempdir().unwrap();
-            let manifest = json!({
-                "schemaVersion": 1, "id": ID, "name": "Desk", "version": "1.0.0",
-                "engines": { "orbit": "*", "pluginApi": "1" },
-                "capabilities": ["ui:sidebar"],
-                "contributes": { "sidebar": { "title": "Desk", "nodes": [
-                    { "type": "markdown", "text": "[a](https://example.com) ![b](https://x.test/i.png)" }
-                ] } },
-            });
-            std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
-            let orbit = semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
-            let inspected = orbit_plugins::inspect(source.path(), &orbit).unwrap();
-            orbit_plugins::store::install(dir.path(), source.path(), &inspected, &orbit).unwrap();
+            install(dir.path());
         }
         let (mut app, _startup) =
             OrbitApp::with_storage(OrbitStorage::new(dir.path().to_path_buf()));
@@ -336,6 +341,41 @@ mod tests {
         let mut updates = app.plugin_updates.take().unwrap();
         drain(&mut app, &mut updates, 0);
         assert_eq!(app.shown_activity(), ActivityItem::Sessions);
+    }
+
+    #[test]
+    fn a_sidebar_approved_in_a_terminal_shows_while_orbit_is_open() {
+        let (mut app, dir) = app(false);
+        app.check_plugin_approvals();
+        finish_startup(&mut app);
+        let _ = app.companion_sync();
+        app.check_plugin_approvals();
+        assert!(app.plugin_host.is_none(), "nothing was installed yet");
+
+        // The first plugin ever: there is no worker to tell about it.
+        install(dir.path());
+        app.check_plugin_approvals();
+        let mut updates = app.plugin_updates.take().unwrap();
+        let _ = app.companion_sync();
+        drain(&mut app, &mut updates, 1);
+
+        // With nothing left to show, the worker does not look at the disk by itself.
+        orbit_plugins::store::disable(dir.path(), ID).unwrap();
+        app.check_plugin_approvals();
+        drain(&mut app, &mut updates, 0);
+        install(dir.path());
+        app.check_plugin_approvals();
+        drain(&mut app, &mut updates, 1);
+    }
+
+    #[test]
+    fn safe_mode_ignores_what_is_approved_in_a_terminal() {
+        let (mut app, dir) = app(false);
+        finish_startup(&mut app);
+        app.config.plugins.enabled = false;
+        install(dir.path());
+        app.check_plugin_approvals();
+        assert!(app.plugin_host.is_none());
     }
 
     #[test]
