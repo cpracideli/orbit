@@ -99,12 +99,11 @@ def late(name):
     print(str(a.call('list_app_commands', query='plugins'))[:700])
     print(str(a.call('run_app_command', id=CMD))[:200]); time.sleep(2); a.shot('settings'); key(27); time.sleep(1); a.shot('after-settings')
     key(17, 75); time.sleep(2); a.shot('palette'); key(27); time.sleep(2); a.shot('after-palette'); a.stop()
-CMD = 'OpenPluginsSettings'
-case('ready', ready); case('late', late)
-if not WIN:
-    for k, v in {'scale1': {'WINIT_X11_SCALE_FACTOR': '1'}, 'tiny': {'ICED_BACKEND': 'tiny-skia'}}.items():
-        os.environ.update(v); case('ready-' + k, ready)
-        for x in v: del os.environ[x]
+CMD = 'OpenPluginSettings'
+def ui(name):
+    c = config(name); a = App(name, c).start(); time.sleep(5); click(700, 600); key(27); time.sleep(1)
+    print(str(a.call('run_app_command', id=CMD))[:200]); time.sleep(2); a.shot('page'); a.stop()
+case('ui', ui)
 tag = os.environ.get('VERSION', 'x') + '-' + ('win' if WIN else 'linux')
 for f in sorted(OUT.glob('*.log')): print('--', f.name); print(f.read_text(errors='replace')[-1500:])
 for f in sorted(OUT.glob('*.png')):
