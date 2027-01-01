@@ -19,6 +19,7 @@ Index of the documents in this folder, one per line.
 - [INSTALL.md](INSTALL.md): installing on Windows, Linux and macOS, first steps and verifying a download.
 - [LIBRARY.md](LIBRARY.md): skills, agents and instructions: what each agent reads from the open project and the user folder.
 - [OUTPUT-CARDS.md](OUTPUT-CARDS.md): output cards: tests and JSON become a card below the command when it finishes.
+- [PLUGIN-EVALUATIONS.md](PLUGIN-EVALUATIONS.md): plugin platform evaluations: why a Wasm runtime and a desktop overlay for companions are deferred.
 - [PLUGINS.md](PLUGINS.md): local plugins: manifest format, approvals, Safe Mode, stdio JSON-RPC 2.0 protocol, and Command Palette `command.run` delivery.
 - [PROJECT-CONFIG.md](PROJECT-CONFIG.md): committable `.orbit/project.toml` project settings and layered Obsidian vault links (vault, folder, or file).
 - [QUEUE.md](QUEUE.md): request queue for agents: write what comes next and Orbit sends one request at a time.
