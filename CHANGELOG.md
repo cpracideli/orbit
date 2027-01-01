@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Plugins installed from a terminal show up in an open Orbit**: after `orbit plugin install`, the **Plugins** button on the activity rail, status bar items, tabs and companions appear within a few seconds. Until now the first plugin waited for the Command Palette to open or for a restart. `orbit plugin disable`, `remove` and `update` are noticed the same way.
+
 ## [0.134.0] - 2026-12-31
 
 ### Added

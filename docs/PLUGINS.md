@@ -140,6 +140,8 @@ orbit plugin remove dev.example.hello                # keeps the stored data
 orbit plugin remove dev.example.hello --delete-data  # deletes it too
 ```
 
+An open Orbit notices what these commands approve, update, disable or remove within a few seconds; there is no need to restart it. In Safe Mode it stays paused.
+
 On Windows, run `install` and `update` with `start /wait`, as in `start /wait orbit plugin install <source>`, from `cmd`.
 
 Approvals are bound to the plugin `id`, `version`, SHA-256 hash of every file in the folder, and capability set. If any file changes or the plugin is disabled, Orbit stops listing and running it until it is re-approved.

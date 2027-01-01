@@ -1781,6 +1781,8 @@ pub struct OrbitApp {
     /// What a plugin host started outside of a task says, until a task can listen to it.
     plugin_updates:
         Option<iced::futures::channel::mpsc::UnboundedReceiver<crate::plugin_host::Update>>,
+    /// The approvals file as of the last look, to notice what `orbit plugin` changes.
+    plugin_approvals: Option<(std::time::SystemTime, u64)>,
     /// Status strip items of approved plugins.
     plugin_status: Vec<crate::plugin_host::StatusItem>,
     plugin_sidebars: Vec<plugin_sidebar::Panel>,
@@ -2080,6 +2082,12 @@ fn broadcast_targets(
     targets
 }
 
+/// When the plugin approvals were last written, and their size. `None` without the file.
+fn approvals_stamp(config_dir: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let file = std::fs::metadata(config_dir.join(orbit_plugins::store::GRANTS_FILE)).ok()?;
+    Some((file.modified().ok()?, file.len()))
+}
+
 impl OrbitApp {
     /// Only what the first screen needs. The rest runs later, in `app/startup_tasks.rs`.
     pub fn new() -> (Self, Task<Message>) {
@@ -2092,6 +2100,7 @@ impl OrbitApp {
     fn with_storage(storage: OrbitStorage) -> (Self, Task<Message>) {
         let mut startup_trace = StartupTrace::from_env();
         let first_run = storage.is_new_install();
+        let plugin_approvals = approvals_stamp(storage.config_dir());
         let mut config = storage.load_config();
         if first_run {
             // Modo essencial: os painéis menos usados ligam em Configurações > Aparência.
@@ -2515,6 +2524,7 @@ impl OrbitApp {
             companion_watched: false,
             plugins_ui: Default::default(),
             plugin_updates: None,
+            plugin_approvals,
             plugin_status: Vec::new(),
             plugin_sidebars: Vec::new(),
             plugin_tabs: Default::default(),
@@ -4133,6 +4143,7 @@ impl OrbitApp {
                 return focus_code_editor();
             }
             Message::WorkspaceBranchTick => {
+                self.check_plugin_approvals();
                 if let Some((id, cwd)) = self.active_workspace().map(|w| (w.id, w.cwd.clone())) {
                     return Task::perform(
                         crate::git_panel::run_blocking(move || detect_git_branch_in_dir(&cwd)),
@@ -8501,6 +8512,26 @@ impl OrbitApp {
         host.refresh();
         self.plugin_host = Some(host);
         self.plugin_updates = Some(updates);
+    }
+
+    /// Reads the plugins again when another process, such as `orbit plugin install` in a
+    /// terminal, changed what is approved. Otherwise the worker may not exist yet, or may have
+    /// nothing on screen to look after, and a new sidebar would wait for the palette to open.
+    /// A worker started here is heard by [`Self::companion_sync`], after this same message.
+    fn check_plugin_approvals(&mut self) {
+        // The end of the startup restore reads the plugins by itself.
+        if self.plugins_off() || !self.startup_restore.is_done() {
+            return;
+        }
+        let approvals = approvals_stamp(self.storage.config_dir());
+        if approvals == self.plugin_approvals {
+            return;
+        }
+        self.plugin_approvals = approvals;
+        match &self.plugin_host {
+            Some(host) => host.refresh(),
+            None => self.start_plugin_host(),
+        }
     }
 
     /// Hears what a plugin worker started since the last call has to say.
