@@ -111,8 +111,17 @@ def ui(name):
     paste(str(source())); key(13); time.sleep(2); a.shot('review')
     if ALLOW: click(*ALLOW); time.sleep(3); a.shot('allowed'); key(27); time.sleep(1); a.shot('rail')
     a.stop()
-ALLOW = None
-case('ui', ui)
+ALLOW = (670, 271) if WIN else (799, 271)
+def late2(name):
+    "orbit plugin install, disable and install again, all in a terminal, with Orbit open and untouched."
+    c = config(name); a = App(name, c).start(); time.sleep(5); click(700, 600); key(27); time.sleep(1); a.shot('before')
+    install(c, lambda _: None); place(a.h); time.sleep(8); a.shot('8s-after-install')
+    r = subprocess.run([EXE, 'plugin', 'disable', ID], env={**os.environ, 'ORBIT_CONFIG_DIR': str(c)}, text=True, capture_output=True); print('disable', r.returncode, r.stdout)
+    time.sleep(8); a.shot('8s-after-disable')
+    install(c, lambda _: None); place(a.h); time.sleep(8); a.shot('8s-after-second-install')
+    move(26, 262); time.sleep(1); click(26, 262); time.sleep(1.5); a.shot('click'); a.stop()
+if not WIN: os.environ['ICED_BACKEND'] = 'tiny-skia'
+case('late', late2); case('ready', ready); case('ui', ui)
 tag = os.environ.get('VERSION', 'x') + '-' + ('win' if WIN else 'linux')
 for f in sorted(OUT.glob('*.log')): print('--', f.name); print(f.read_text(errors='replace')[-1500:])
 for f in sorted(OUT.glob('*.png')):
