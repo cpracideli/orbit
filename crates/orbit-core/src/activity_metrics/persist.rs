@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{ActivityStore, VERSION};
-use crate::storage::atomic_write_private;
+use crate::storage::{atomic_write_private, set_aside};
 
 /// What was found on disk.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,19 +37,6 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
         Ok(store) if store.version == VERSION => Ok(Loaded::Store(Box::new(store))),
         _ => set_aside(path).map(Loaded::SetAside),
     }
-}
-
-/// Renames to `activity.json.bad`, or `.bad.1`, `.bad.2`... without replacing an older one.
-fn set_aside(path: &Path) -> io::Result<PathBuf> {
-    let base = format!("{}.bad", path.to_string_lossy());
-    let mut target = PathBuf::from(&base);
-    let mut n = 0u32;
-    while target.exists() {
-        n += 1;
-        target = PathBuf::from(format!("{base}.{n}"));
-    }
-    std::fs::rename(path, &target)?;
-    Ok(target)
 }
 
 /// Writes atomically, readable only by the owner.
