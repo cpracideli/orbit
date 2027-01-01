@@ -1,0 +1,35 @@
+name: tmp plugins rail
+on:
+  push:
+    branches: ["tmp/plugins-rail-lab"]
+permissions: {contents: read}
+concurrency: {group: tmp-plugins-rail-lab, cancel-in-progress: true}
+jobs:
+  rail:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        version: [v0.127.0, v0.134.0]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@v5
+      - if: runner.os == 'Linux'
+        run: |
+          A="-o Acquire::http::Timeout=10 -o Acquire::Retries=4"
+          sudo apt-get $A update -q >/dev/null; sudo apt-get $A install -yq --no-install-recommends xvfb xdotool imagemagick x11-utils fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-0 libxkbcommon-x11-0 >/dev/null
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: try { Set-DisplayResolution -Width 1600 -Height 1000 -Force } catch { $_ }
+      - env: {GH_TOKEN: "${{ github.token }}", VERSION: "${{ matrix.version }}"}
+        run: |
+          mkdir exe
+          if [ "$RUNNER_OS" = Windows ]; then
+            gh release download $VERSION -R cpracideli/orbit -p orbit-windows-x86_64.exe -D exe
+            python -I lab/rail.py exe/orbit-windows-x86_64.exe
+          else
+            gh release download $VERSION -R cpracideli/orbit -p orbit-linux-x86_64 -D exe; chmod +x exe/orbit-linux-x86_64
+            timeout -k 3 600 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I lab/rail.py exe/orbit-linux-x86_64
+          fi
