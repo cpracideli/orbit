@@ -31,7 +31,7 @@ if WIN:
     def grab(f):
         w, h = min(1280, u.GetSystemMetrics(0)), min(800, u.GetSystemMetrics(1))
         ps = f"Add-Type -AssemblyName System.Drawing; $b=New-Object Drawing.Bitmap {w},{h}; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('{f}')"
-        subprocess.run(['powershell', '-NoProfile', '-Command', ps])
+        subprocess.run(['powershell', '-NoProfile', '-Command', ps], creationflags=0x08000000)
 else:
     def window(pid): ids = sh(f'xdotool search --onlyvisible --pid {pid}').split(); return ids[-1] if ids else None
     def place(h): sh(f'xdotool windowmove {h} 0 0 windowfocus {h}')
@@ -100,9 +100,18 @@ def late(name):
     print(str(a.call('run_app_command', id=CMD))[:200]); time.sleep(2); a.shot('settings'); key(27); time.sleep(1); a.shot('after-settings')
     key(17, 75); time.sleep(2); a.shot('palette'); key(27); time.sleep(2); a.shot('after-palette'); a.stop()
 CMD = 'OpenPluginSettings'
+def paste(text):
+    if WIN: subprocess.run('clip', input=text, text=True, creationflags=0x08000000); time.sleep(.5); key(17, 86)
+    else: sh(f'xdotool type --delay 12 "{text}"')
+    time.sleep(1)
 def ui(name):
+    "Settings > Plugins > Install from Folder, by mouse and keyboard."
     c = config(name); a = App(name, c).start(); time.sleep(5); click(700, 600); key(27); time.sleep(1)
-    print(str(a.call('run_app_command', id=CMD))[:200]); time.sleep(2); a.shot('page'); a.stop()
+    print(str(a.call('run_app_command', id=CMD))[:200]); time.sleep(2); click(*(870, 155) if WIN else (1060, 155)); time.sleep(1.5); a.shot('path')
+    paste(str(source())); key(13); time.sleep(2); a.shot('review')
+    if ALLOW: click(*ALLOW); time.sleep(3); a.shot('allowed'); key(27); time.sleep(1); a.shot('rail')
+    a.stop()
+ALLOW = None
 case('ui', ui)
 tag = os.environ.get('VERSION', 'x') + '-' + ('win' if WIN else 'linux')
 for f in sorted(OUT.glob('*.log')): print('--', f.name); print(f.read_text(errors='replace')[-1500:])
