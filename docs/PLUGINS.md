@@ -98,7 +98,7 @@ Orbit runs `deno run --no-prompt --no-remote --no-npm --no-config --no-lock <ent
 - `--allow-net=<hosts>` is added only with `net:allowlist` and `net.allow`.
 - Remote and npm modules are refused, because the approved hash does not cover them. `deno.json` and lock files are ignored.
 - `fs:workspace_read` is not turned into `--allow-read`: the Deno flag cannot keep secret files out or stop a symbolic link from leaving the folder. The capability is reserved for a host API of Orbit, which does not exist yet.
-- Deno needs no permission to load the code it imports statically, and that includes local files outside the plugin folder, which the approved hash does not cover. Keep every module inside the folder.
+- Every module must be inside the plugin folder. Deno needs no permission to load what a module imports statically, and that would include local files the approved hash does not cover, so Orbit checks [the imports](#imports) and refuses a plugin that leaves its folder.
 
 A minimal `main.ts`, with no imports:
 
@@ -119,6 +119,21 @@ for await (const chunk of Deno.stdin.readable) {
   }
 }
 ```
+
+### Imports
+
+Orbit follows the static imports of the entry, and `import()` of a plain string, and refuses the plugin when one of them is not a file of its folder. This happens in `validate`, `install` and `update`, and every time an installed plugin is read, so one that was approved before this check existed is no longer listed or started until it is fixed and installed again. The error names the file and the line:
+
+```text
+main.ts:3 imports "../shared/util.ts", which is outside the plugin folder
+```
+
+- Import your own files by a plain relative path, such as `./lib/util.ts`, with the same upper and lower case as the file. Absolute paths, `file:`, `data:` and `blob:` addresses, `\`, `%` escapes and control characters are refused.
+- JSON, text and WebAssembly imports follow the same rule, and so does what a WebAssembly module imports.
+- Type-only imports count too: copy the types into the folder.
+- Comments and strings are not told apart from code, so `// import "../old.ts"` is refused as well. Remove it, or write it in another way.
+- `node:` modules are allowed. A computed `import()`, `require` and workers need read access, which Deno refuses when they run.
+- Scripts that only a WebView tab uses are not checked here: they never run in Deno.
 
 ## Installing and managing plugins
 

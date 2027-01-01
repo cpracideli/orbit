@@ -32,6 +32,7 @@ pub mod gallery;
 pub mod github;
 pub mod grants;
 pub mod hooks;
+mod imports;
 pub mod manifest;
 mod process;
 pub mod rpc;
