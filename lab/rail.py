@@ -66,21 +66,45 @@ def case(name, run):
     print('==', name, flush=True)
     try: run(name)
     except Exception as e: print('ERROR', repr(e))
+def key(*ks):
+    if not WIN: return sh('xdotool key ' + '+'.join({17: 'ctrl', 27: 'Escape', 13: 'Return'}.get(k, chr(k).lower()) for k in ks))
+    for k in ks: u.keybd_event(k, 0, 0, 0); time.sleep(.05)
+    for k in reversed(ks): u.keybd_event(k, 0, 2, 0); time.sleep(.05)
+def source():
+    d = ROOT / 'desk'; d.mkdir(exist_ok=True); (d / 'plugin.json').write_bytes(MANIFEST); return d
+def install(cfg, shot):
+    "The documented command, in a console of its own, with the typed yes."
+    env = {**os.environ, 'ORBIT_CONFIG_DIR': str(cfg)}
+    if WIN:
+        p = subprocess.Popen([EXE, 'plugin', 'install', str(source())], env=env, creationflags=0x10, stdin=None)
+        time.sleep(4); shot('console')
+        k = ctypes.windll.kernel32; k.FreeConsole(); print('attach', k.AttachConsole(p.pid), k.GetLastError())
+        h = k.CreateFileW('CONIN$', 0xC0000000, 3, None, 3, 0, None)
+        class KEY(ctypes.Structure): _fields_ = [('type', ctypes.c_ushort), ('pad', ctypes.c_ushort), ('down', ctypes.c_int), ('rep', ctypes.c_ushort), ('vk', ctypes.c_ushort), ('scan', ctypes.c_ushort), ('ch', ctypes.c_wchar), ('ctl', ctypes.c_uint)]
+        n = ctypes.c_uint()
+        for c in 'yes\r':
+            for down in (1, 0): r = KEY(1, 0, down, 1, 13 if c == '\r' else ord(c.upper()), 0, c, 0); k.WriteConsoleInputW(ctypes.c_void_p(h), ctypes.byref(r), 1, ctypes.byref(n))
+        k.CloseHandle(ctypes.c_void_p(h)); k.FreeConsole()
+        try: print('install exit', p.wait(15))
+        except Exception as e: print('install', repr(e)); p.kill()
+    else:
+        r = subprocess.run(['script', '-qec', f'{EXE} plugin install {source()}', '/dev/null'], env=env, input='yes\n', text=True, capture_output=True, timeout=20); print(r.stdout[-300:])
+    print('grants', (cfg / 'plugin-grants.json').exists(), flush=True)
 def ready(name):
-    "Approved before the app starts; nobody touches anything."
-    c = config(name); approve(c); a = App(name, c).start(); time.sleep(7); a.shot('untouched'); print(str(a.call('app_status'))[:400])
-    p = ROOT / 'shop'; p.mkdir(exist_ok=True); (p / 'README.md').write_text('# Shop\n')
-    print(str(a.call('create_group', path=str(p), name='Shop'))[:200]); time.sleep(2); a.shot('project')
-    click(24, 262); time.sleep(1.5); move(700, 400); time.sleep(.5); a.shot('click-sixth'); a.stop(); time.sleep(1)
-    a.start(); time.sleep(7); a.shot('reopened'); a.stop()
-def first(name):
-    "No config at all but the plugin: a first run."
-    c = ROOT / name; c.mkdir(); approve(c); a = App(name, c).start(); time.sleep(7); a.shot('untouched'); a.stop()
+    c = config(name); approve(c); a = App(name, c).start(); time.sleep(5); click(700, 600); key(27); time.sleep(1); a.shot('start')
+    move(26, 262); time.sleep(1.5); a.shot('hover'); click(26, 262); time.sleep(1.5); a.shot('click'); a.stop()
 def late(name):
-    "Approved from a terminal (orbit plugin install) while the app is open."
-    c = config(name); a = App(name, c).start(); time.sleep(5); a.shot('before'); approve(c); time.sleep(12); a.shot('approved-12s')
-    print(str(a.call('run_app_command', id='OpenPalette'))[:200]); time.sleep(2); a.shot('palette'); a.stop()
-case('ready', ready); case('first', first); case('late', late)
+    c = config(name); a = App(name, c).start(); time.sleep(5); click(700, 600); key(27); time.sleep(1)
+    install(c, a.shot); place(a.h); time.sleep(12); a.shot('12s-after-install')
+    print(str(a.call('list_app_commands', query='plugins'))[:700])
+    print(str(a.call('run_app_command', id=CMD))[:200]); time.sleep(2); a.shot('settings'); key(27); time.sleep(1); a.shot('after-settings')
+    key(17, 75); time.sleep(2); a.shot('palette'); key(27); time.sleep(2); a.shot('after-palette'); a.stop()
+CMD = 'OpenPluginsSettings'
+case('ready', ready); case('late', late)
+if not WIN:
+    for k, v in {'scale1': {'WINIT_X11_SCALE_FACTOR': '1'}, 'tiny': {'ICED_BACKEND': 'tiny-skia'}}.items():
+        os.environ.update(v); case('ready-' + k, ready)
+        for x in v: del os.environ[x]
 tag = os.environ.get('VERSION', 'x') + '-' + ('win' if WIN else 'linux')
 for f in sorted(OUT.glob('*.log')): print('--', f.name); print(f.read_text(errors='replace')[-1500:])
 for f in sorted(OUT.glob('*.png')):
