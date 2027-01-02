@@ -59,6 +59,7 @@
             <li><a class="btn btn-light" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64-setup.exe">Get the installer</a><span>No admin rights needed</span></li>
             <li><a class="link" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-windows-x86_64.exe">Portable version</a><span>Single .exe file</span></li>
           </ul>
+          <div class="cmd"><code>winget install --id cpracideli.Orbit --exact</code><button class="js-only" type="button" data-copy>Copy</button></div>
           <p class="note">Both formats update themselves from inside the app and share the same settings. Builds are unsigned for now: if SmartScreen appears, choose More info → Run anyway.</p>
         </div>
 
@@ -71,8 +72,13 @@
             <li><a class="link" href="https://github.com/cpracideli/orbit/releases/latest/download/orbit-linux-x86_64">Raw binary</a><span>No packaging</span></li>
           </ul>
           <div class="cmd"><code>chmod +x orbit-linux-x86_64.AppImage &amp;&amp; ./orbit-linux-x86_64.AppImage</code><button class="js-only" type="button" data-copy>Copy</button></div>
-          <div class="cmd"><code>sudo apt install ./orbit-linux-x86_64.deb</code><button class="js-only" type="button" data-copy>Copy</button></div>
-          <div class="cmd"><code>sudo dnf install ./orbit-linux-x86_64.rpm</code><button class="js-only" type="button" data-copy>Copy</button></div>
+          <div class="cmd"><code class="lines">sudo install -d /etc/apt/keyrings
+curl -fsSL https://cpracideli.github.io/orbit/apt/orbit.asc | sudo tee /etc/apt/keyrings/orbit.asc &gt;/dev/null
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/orbit.asc] https://cpracideli.github.io/orbit/apt stable main" | sudo tee /etc/apt/sources.list.d/orbit.list
+sudo apt update
+sudo apt install orbit</code><button class="js-only" type="button" data-copy>Copy</button></div>
+          <div class="cmd"><code class="lines">sudo curl -fsSL https://cpracideli.github.io/orbit/rpm/orbit.repo -o /etc/yum.repos.d/orbit.repo
+sudo dnf install orbit</code><button class="js-only" type="button" data-copy>Copy</button></div>
         </div>
 
         <div class="os" id="macos" data-os="macos">

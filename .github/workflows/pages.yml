@@ -1,7 +1,7 @@
 name: Pages
 
-# Publishes the landing page (site/) without waiting for a release. The dnf repository in /rpm/
-# goes along, built from the .rpm of the latest release: a Pages deploy replaces the whole site.
+# Publishes the landing page (site/) without waiting for a release. The dnf (/rpm/) and apt (/apt/)
+# repositories go along, built from the packages of the latest release: a Pages deploy replaces the whole site.
 on:
   push:
     branches: [main]
@@ -28,17 +28,22 @@ jobs:
       - name: Download latest release package
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download --pattern orbit-linux-x86_64.rpm --dir dist
+        run: gh release download --pattern orbit-linux-x86_64.rpm --pattern orbit-linux-x86_64.deb --dir dist
 
       - name: Install repository tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y rpm createrepo-c gnupg
+          sudo apt-get install -y rpm createrepo-c gnupg apt-utils
 
       - name: Build signed dnf repository
         env:
           RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
         run: packaging/build-dnf-repo.sh dist/orbit-linux-x86_64.rpm site
+
+      - name: Build signed apt repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+        run: packaging/build-apt-repo.sh dist/orbit-linux-x86_64.deb site
 
       - uses: actions/upload-pages-artifact@v5
         with:

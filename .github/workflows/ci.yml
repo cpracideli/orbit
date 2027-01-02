@@ -472,12 +472,18 @@ jobs:
       - name: Install repository tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y rpm createrepo-c gnupg
+          sudo apt-get install -y rpm createrepo-c gnupg apt-utils
 
       - name: Build signed dnf repository
         env:
           RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
         run: packaging/build-dnf-repo.sh dist/orbit-linux-x86_64.rpm site
+
+      # A Pages deploy replaces the whole site, so the apt repository has to go along.
+      - name: Build signed apt repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+        run: packaging/build-apt-repo.sh dist/orbit-linux-x86_64.deb site
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
