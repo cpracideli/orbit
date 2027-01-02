@@ -206,6 +206,7 @@ html:not(.js) .tablist { display: none; }
 .note { color: var(--night-2); font-size: .9688rem; margin-top: 1rem; max-width: 52ch; }
 .cmd { display: flex; align-items: center; gap: 1rem; margin-top: 1rem; padding: .35rem .35rem .35rem 1rem; background: #11141d; border-radius: 10px; }
 .cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .8125rem; color: #d9deea; padding-block: .6rem; scrollbar-width: none; }
+.cmd code.lines { white-space: pre; overflow-x: auto; overflow-wrap: normal; scrollbar-width: thin; }
 .cmd button { flex: none; padding: .6rem .9rem; border-radius: 7px; background: #232838; font-size: .9375rem; min-width: 5.4rem; }
 .cmd button:hover { background: #30364a; }
 .get-foot { margin-top: 3rem; color: var(--night-2); }

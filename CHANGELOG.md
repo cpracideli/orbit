@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Signed apt repository for Debian and Ubuntu, next to the dnf one, and the winget, apt and dnf install commands on the website.
+
 ## [0.134.1] - 2027-01-01
 
 ### Fixed

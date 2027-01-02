@@ -11,7 +11,7 @@ Both update themselves from inside the app and share the same settings.
 
 The builds are not code signed yet, so SmartScreen may show "Windows protected your PC" the first time: choose **More info > Run anyway**. Uninstalling keeps your settings in `%APPDATA%\Orbit`. See [packaging/windows](../packaging/windows/README.md).
 
-Orbit is also packaged for winget as `cpracideli.Orbit` (`winget install --id cpracideli.Orbit --exact`), available once the package is accepted in winget-pkgs. See [packaging/winget](../packaging/winget/README.md).
+Orbit is also available on winget: `winget install --id cpracideli.Orbit --exact`. See [packaging/winget](../packaging/winget/README.md).
 
 ## Linux (x86_64)
 
@@ -28,7 +28,26 @@ sudo dnf install ./orbit-linux-x86_64.rpm
 chmod +x orbit-linux-x86_64.AppImage && ./orbit-linux-x86_64.AppImage
 ```
 
-The AppImage and the binary update themselves from inside the app. The `.deb` and `.rpm` update through the package. On Fedora, an optional signed `dnf` repository configuration is in [packaging/orbit.repo](../packaging/orbit.repo).
+The AppImage and the binary update themselves from inside the app. The `.deb` and `.rpm` update through the package.
+
+To install and update through the package manager, add the signed Orbit repository.
+
+Debian and Ubuntu:
+
+```bash
+sudo install -d /etc/apt/keyrings
+curl -fsSL https://cpracideli.github.io/orbit/apt/orbit.asc | sudo tee /etc/apt/keyrings/orbit.asc >/dev/null
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/orbit.asc] https://cpracideli.github.io/orbit/apt stable main" | sudo tee /etc/apt/sources.list.d/orbit.list
+sudo apt update
+sudo apt install orbit
+```
+
+Fedora:
+
+```bash
+sudo curl -fsSL https://cpracideli.github.io/orbit/rpm/orbit.repo -o /etc/yum.repos.d/orbit.repo
+sudo dnf install orbit
+```
 
 ## macOS (Apple Silicon)
 
